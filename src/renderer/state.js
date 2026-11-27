@@ -229,18 +229,34 @@ export function defaultLayers() {
   ];
 }
 
+export function defaultMetadata() {
+  return {
+    trackName: DEFAULT_TRACK_TITLE,
+    game: 'Original Studio Jam',
+    composer: 'Built-in 6581 / Paula Synth',
+    systemYear: 'Commodore 64 & Amiga • 2026',
+    remixer: 'SID & Paula Studio',
+    sprite1: '',
+    sprite2: ''
+  };
+}
+
+export function defaultExportSettings() {
+  return {
+    res: '1080p',
+    fps: 60,
+    format: 'mp4',
+    quality: 'high',
+    aa: '2x'
+  };
+}
+
 export const state = {
   layers: defaultLayers(),
   selectedLayerId: null,
   showGuides: true,
   crtScanlines: true,
-  metadata: {
-    trackName: DEFAULT_TRACK_TITLE,
-    game: 'Original Studio Jam',
-    composer: 'Built-in 6581 / Paula Synth',
-    systemYear: 'Commodore 64 & Amiga • 2026',
-    remixer: 'SID & Paula Studio'
-  },
+  metadata: defaultMetadata(),
   media: {
     tracks: [],
     sprites: [],
@@ -251,16 +267,15 @@ export const state = {
   track: null,
   isPlaying: false,
   isExporting: false,
-  exportSettings: {
-    res: '1080p',
-    fps: 60,
-    format: 'mp4',
-    quality: 'high',
-    aa: '2x'
-  }
+  exportSettings: defaultExportSettings()
 };
 
-state.selectedLayerId = state.layers[3].id; // Superscope selected initially
+/** The layer selected when the app starts (the superscope). */
+export function defaultSelectedLayerId(layers = state.layers) {
+  return (layers.find((l) => l.type === 'superscope') || layers[0])?.id || null;
+}
+
+state.selectedLayerId = defaultSelectedLayerId();
 
 export function getSelectedLayer() {
   return state.layers.find((l) => l.id === state.selectedLayerId) || null;

@@ -80,29 +80,43 @@ function matchSprites(track, game) {
   return scored.map(([, sp]) => sp.url);
 }
 
-function applyTrackCredits(track) {
+/**
+ * Credits for a track without loading it: what was saved for it, otherwise defaults from the
+ * file name. Sprites are auto-matched from media/sprites when none are set.
+ * `channelCredit` fills the remix/channel field for tracks that have never been saved.
+ */
+export function creditsForTrack(track, channelCredit = state.metadata.remixer) {
   const saved = trackInfo[track.key];
   const blank = { sprite1: '', sprite2: '' };
-  if (saved) {
-    state.metadata = { ...state.metadata, ...blank, ...saved };
-    el.metaSavedNote.textContent = `Credits restored for ${track.name}`;
-  } else {
-    state.metadata = {
+  const meta = saved
+    ? { trackName: prettifyFilename(track.name), game: '', composer: '', systemYear: '', remixer: channelCredit, ...blank, ...saved }
+    : {
       trackName: prettifyFilename(track.name),
       game: '',
       composer: '',
       systemYear: guessSystem(track.key),
       // The channel credit usually stays the same from track to track
-      remixer: state.metadata.remixer,
+      remixer: channelCredit,
       ...blank
     };
-    el.metaSavedNote.textContent = 'New track — credits you type here are remembered.';
+  if (!meta.sprite1 && !meta.sprite2) {
+    const [a = '', b = ''] = matchSprites(track, meta.game);
+    meta.sprite1 = a;
+    meta.sprite2 = b;
   }
-  if (!state.metadata.sprite1 && !state.metadata.sprite2) {
-    const [a = '', b = ''] = matchSprites(track, state.metadata.game);
-    state.metadata.sprite1 = a;
-    state.metadata.sprite2 = b;
-  }
+  return meta;
+}
+
+/** Whether credits were ever saved for this track. */
+export function hasSavedCredits(track) {
+  return Boolean(trackInfo[track.key]);
+}
+
+function applyTrackCredits(track) {
+  state.metadata = creditsForTrack(track);
+  el.metaSavedNote.textContent = hasSavedCredits(track)
+    ? `Credits restored for ${track.name}`
+    : 'New track — credits you type here are remembered.';
   syncMetadataInputs();
 }
 

@@ -127,5 +127,6 @@ export function initMedia() {
   el.btnRefreshMedia.addEventListener('click', refreshMedia);
   el.trackFilterInput.addEventListener('input', renderTracks);
   on('track-loaded', renderTracks);
+  on('track-unloaded', renderTracks);
   return refreshMedia();
 }

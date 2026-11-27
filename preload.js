@@ -15,7 +15,9 @@ contextBridge.exposeInMainWorld('studioAPI', {
   importSprite: (filename, data) => ipcRenderer.invoke('media:importSprite', filename, data),
   pickAudio: () => ipcRenderer.invoke('dialog:pickAudio'),
   pickSprite: () => ipcRenderer.invoke('dialog:pickSprite'),
+  externalUrl: (fullPath) => ipcRenderer.invoke('media:externalUrl', fullPath),
   showInFolder: (fullPath) => ipcRenderer.invoke('shell:showItem', fullPath),
+  keepAwake: (on) => ipcRenderer.invoke('power:keepAwake', Boolean(on)),
 
   layouts: {
     list: () => ipcRenderer.invoke('layouts:list'),
@@ -27,6 +29,11 @@ contextBridge.exposeInMainWorld('studioAPI', {
   trackInfo: {
     readAll: () => ipcRenderer.invoke('trackInfo:readAll'),
     write: (key, info) => ipcRenderer.invoke('trackInfo:write', key, info)
+  },
+
+  queue: {
+    read: () => ipcRenderer.invoke('queue:read'),
+    write: (jobs) => ipcRenderer.invoke('queue:write', jobs)
   },
 
   exportFile: {

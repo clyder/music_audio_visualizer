@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -22,6 +22,7 @@ const SPRITES_DIR = path.join(MEDIA_DIR, 'sprites');
 const EXPORTS_DIR = path.join(MEDIA_DIR, 'exports');
 const LAYOUTS_DIR = path.join(MEDIA_DIR, 'layouts');
 const TRACK_INFO_FILE = path.join(MEDIA_DIR, 'track-info.json');
+const QUEUE_FILE = path.join(MEDIA_DIR, 'render-queue.json');
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.opus']);
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
@@ -212,7 +213,7 @@ function setupMediaWatcher() {
     watcher = fs.watch(MEDIA_DIR, { persistent: false, recursive: true }, (_eventType, filename) => {
       const rel = String(filename || '').split(path.sep).join('/');
       // Our own bookkeeping files and in-progress exports should not trigger rescans
-      if (rel.startsWith('layouts') || rel === 'track-info.json') return;
+      if (rel.startsWith('layouts') || rel === 'track-info.json' || rel === 'render-queue.json') return;
       if (activeExportPaths.has(path.join(MEDIA_DIR, rel))) return;
       if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
       watchDebounceTimer = setTimeout(() => {
@@ -322,6 +323,18 @@ ipcMain.handle('dialog:pickAudio', async (event) => {
   return { name, key: fullPath, url: `media://ext/${id}/${encodeURIComponent(name)}` };
 });
 
+// Re-register an audio file outside ./media (e.g. from a saved render queue) and return its URL
+ipcMain.handle('media:externalUrl', async (_event, fullPath) => {
+  const resolved = path.resolve(String(fullPath || ''));
+  if (!fs.existsSync(resolved) || !AUDIO_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
+  for (const [id, p] of externalFiles) {
+    if (p === resolved) return `media://ext/${id}/${encodeURIComponent(path.basename(resolved))}`;
+  }
+  const id = String(nextExternalId++);
+  externalFiles.set(id, resolved);
+  return `media://ext/${id}/${encodeURIComponent(path.basename(resolved))}`;
+});
+
 ipcMain.handle('dialog:pickSprite', async (event) => {
   ensureMediaDirectories();
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -341,6 +354,18 @@ ipcMain.handle('dialog:pickSprite', async (event) => {
   }
   const relPath = path.relative(MEDIA_DIR, targetPath).split(path.sep).join('/');
   return { name: path.basename(targetPath), relPath, url: toMediaUrl(relPath) };
+});
+
+// Keep the PC from sleeping while a (batch) export runs
+let sleepBlockerId = null;
+ipcMain.handle('power:keepAwake', async (_event, on) => {
+  if (on && sleepBlockerId === null) {
+    sleepBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } else if (!on && sleepBlockerId !== null) {
+    powerSaveBlocker.stop(sleepBlockerId);
+    sleepBlockerId = null;
+  }
+  return sleepBlockerId !== null;
 });
 
 ipcMain.handle('shell:showItem', async (_event, fullPath) => {
@@ -403,6 +428,23 @@ ipcMain.handle('trackInfo:write', async (_event, key, info) => {
   const all = await readTrackInfo();
   all[String(key)] = info;
   await fs.promises.writeFile(TRACK_INFO_FILE, JSON.stringify(all, null, 2), 'utf8');
+  return true;
+});
+
+// ---------------------------------------------------------------------------
+// IPC: render queue (media/render-queue.json)
+// ---------------------------------------------------------------------------
+ipcMain.handle('queue:read', async () => {
+  try {
+    return JSON.parse(await fs.promises.readFile(QUEUE_FILE, 'utf8'));
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('queue:write', async (_event, jobs) => {
+  ensureMediaDirectories();
+  await fs.promises.writeFile(QUEUE_FILE, JSON.stringify(jobs, null, 2), 'utf8');
   return true;
 });
 

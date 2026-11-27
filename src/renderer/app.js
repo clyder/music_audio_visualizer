@@ -10,6 +10,8 @@ import { initCredits } from './credits.js';
 import { initMedia } from './media.js';
 import { initLayouts } from './layouts.js';
 import { initExporter } from './exporter.js';
+import { initBatch } from './batch.js';
+import { initReset } from './reset.js';
 
 // ---------------------------------------------------------------------------
 // Live preview loop
@@ -82,6 +84,8 @@ async function main() {
   wireTransport();
   wireEditor();
   initExporter();
+  initBatch();
+  initReset();
   refreshEditor();
   updateTransportUI();
   requestAnimationFrame(tick);

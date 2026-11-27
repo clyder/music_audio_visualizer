@@ -21,6 +21,7 @@
       </div>
 
       <div class="transport-bar">
+        <button id="btnResetApp" class="icon-btn" title="Reset the app to its default state (layers, settings, credits form, loaded track). Saved layouts, track credits and the render queue are kept.">⟲ Reset</button>
         <button id="btnPlayPause" class="primary" title="Play / Pause Audio or Synth">▶ Play</button>
         <button id="btnSynthLoop" class="accent-cyan" title="Use built-in C64/Amiga chiptune synth loop">♪ Synth Loop</button>
         <select id="synthPresetSelect" title="Built-in Chiptune Pattern">
@@ -61,6 +62,7 @@
           <option value="3x">AA: 3×</option>
         </select>
         <button id="btnExport" class="rec-btn" title="Render the loaded track to a video file in media/exports">⬇ Export Video</button>
+        <button id="btnBatchExport" class="accent-amber" title="Render queue: add songs with their own style and settings, then export them all">⬇ Batch…</button>
       </div>
     </header>
 
@@ -337,6 +339,48 @@
         <button id="btnExportCancel" class="rec-btn">Cancel</button>
         <button id="btnExportShow" class="accent-cyan hidden">📂 Show in folder</button>
         <button id="btnExportClose" class="primary hidden">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Render queue (batch export) dialog -->
+  <div id="batchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="batchTitle">
+    <div class="modal modal-wide">
+      <div id="batchTitle" class="modal-title">Render Queue</div>
+
+      <div id="batchQueueView" class="batch-view">
+        <div class="queue-current">
+          <canvas id="queueCurrentThumb" class="queue-thumb" width="192" height="108"></canvas>
+          <div class="queue-info">
+            <div id="queueCurrentTitle" class="modal-track"></div>
+            <div id="queueCurrentSpec" class="modal-spec"></div>
+          </div>
+          <button id="queueAddCurrent" class="accent-cyan">＋ Add current to queue</button>
+        </div>
+        <div id="queueList" class="queue-list"></div>
+        <div class="meta-note">Each entry keeps its own song, layout, credits and export settings. ⟲ loads an entry back into the editor so you can change it; adding it again then updates that entry. The queue is saved and survives restarts.</div>
+        <div class="modal-actions">
+          <span id="queueSummary" class="batch-count"></span>
+          <button id="queueClearDone">Clear finished</button>
+          <button id="queueClose">Close</button>
+          <button id="queueStart" class="rec-btn">⬇ Export queue</button>
+        </div>
+      </div>
+
+      <div id="batchRunView" class="batch-view hidden">
+        <div id="batchOverallText" class="modal-progress-text"></div>
+        <div class="progress-track"><div id="batchOverallFill" class="progress-fill"></div></div>
+        <div id="batchCurrentTrack" class="modal-track"></div>
+        <div class="progress-track thin"><div id="batchTrackFill" class="progress-fill"></div></div>
+        <div id="batchTrackStats" class="modal-progress-stats"></div>
+        <div id="batchResults" class="batch-results"></div>
+        <div class="meta-note">The PC is kept awake while the queue runs. Keep the app open.</div>
+        <div class="modal-actions">
+          <button id="batchStopAfter">Stop after this song</button>
+          <button id="batchCancelNow" class="rec-btn">Cancel now</button>
+          <button id="batchShowFolder" class="accent-cyan hidden">📂 Open exports</button>
+          <button id="batchBackToQueue" class="primary hidden">Back to queue</button>
+        </div>
       </div>
     </div>
   </div>

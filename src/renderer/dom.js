@@ -24,6 +24,7 @@ export const el = {
   exportQualitySelect: $('exportQualitySelect'),
   exportAaSelect: $('exportAaSelect'),
   btnExport: $('btnExport'),
+  btnBatchExport: $('btnBatchExport'),
   stageResBadge: $('stageResBadge'),
   seekSlider: $('seekSlider'),
   currentTimeText: $('currentTimeText'),

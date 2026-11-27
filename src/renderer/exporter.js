@@ -65,7 +65,7 @@ const AUDIO_BITRATE = 256_000;
 /** Seconds of audio kept queued ahead of the video so the muxer can interleave. */
 const AUDIO_LEAD_SECONDS = 1;
 
-class ExportCancelled extends Error {}
+export class ExportCancelled extends Error {}
 
 let currentJob = null;
 
@@ -87,9 +87,18 @@ async function ensureAacEncoder() {
 
 async function pickCodecs(format, width, height, fps, bitrate) {
   if (FORMATS[format].audio.includes('aac')) await ensureAacEncoder();
+  // Prefer a hardware encoder per codec (much faster); fall back to software when the GPU has
+  // none for that codec (e.g. most GPUs cannot encode VP9).
   let video = null;
+  let hardwareAcceleration = 'no-preference';
   for (const codec of FORMATS[format].video) {
-    if (await canEncodeVideo(codec, { width, height, bitrate, frameRate: fps })) {
+    const opts = { width, height, bitrate, frameRate: fps };
+    if (await canEncodeVideo(codec, { ...opts, hardwareAcceleration: 'prefer-hardware' })) {
+      video = codec;
+      hardwareAcceleration = 'prefer-hardware';
+      break;
+    }
+    if (await canEncodeVideo(codec, opts)) {
       video = codec;
       break;
     }
@@ -103,7 +112,7 @@ async function pickCodecs(format, width, height, fps, bitrate) {
   }
   if (!video) throw new Error(`This system cannot encode ${format.toUpperCase()} video at ${width}×${height}`);
   if (!audio) throw new Error(`This system cannot encode audio for ${format.toUpperCase()}`);
-  return { video, audio };
+  return { video, audio, hardwareAcceleration };
 }
 
 function slugify(text) {
@@ -169,34 +178,42 @@ function finishModal({ title, ok, text, stats = '', savedPath = null }) {
 // ---------------------------------------------------------------------------
 // Export job
 // ---------------------------------------------------------------------------
-export async function exportCurrentTrack() {
-  if (state.isExporting) return;
-  const track = state.track;
-  if (state.audioMode !== 'file' || !track) {
-    setStatus('Load a track first (Media Folder tab or 📂 Load Audio), then export.', 'warn');
-    return;
-  }
-  const fileApi = window.studioAPI?.exportFile;
-  if (!fileApi) {
-    setStatus('Export needs the Electron app (media folder access).', 'err');
-    return;
-  }
 
-  const { res, fps, format, quality, aa } = state.exportSettings;
+/** The file name an export of this track would get, e.g. "turbo-outrun_1080p60.mp4". */
+export function exportFilenameFor(trackName, settings = state.exportSettings) {
+  const format = FORMATS[settings.format] ? settings.format : 'mp4';
+  return `${slugify(trackName)}_${settings.res}${settings.fps}.${FORMATS[format].ext}`;
+}
+
+/** Human-readable summary of export settings, e.g. "1920×1080 • 60 fps • MP4 • 24.0 Mbit/s". */
+export function describeSettings(settings = state.exportSettings) {
+  const [width, height] = RESOLUTIONS[settings.res];
+  const bitrate = videoBitrate(settings.res, settings.fps, settings.quality);
+  const ss = AA_FACTOR[settings.aa] || 1;
+  return `${width}×${height} • ${settings.fps} fps • ${settings.format.toUpperCase()} • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ''}`;
+}
+
+/**
+ * Render one track to a video file in media/exports. No UI of its own: progress is reported
+ * through `onProgress({ fraction, text, stats, spec })`. Set `job.cancelled = true` to abort
+ * (throws ExportCancelled). On any failure the partial file is deleted.
+ *
+ * @param {object} opts
+ * @param {{ name: string, url: string }} opts.track
+ * @param {object} opts.metadata  credits for this track (title, game, sprites, …)
+ * @param {object[]} opts.layers  layer stack to render (copied)
+ * @param {boolean} opts.crtScanlines
+ * @param {object} opts.settings  { res, fps, format, quality, aa }
+ * @returns {Promise<{ path: string, filename: string, size: number, duration: number, elapsed: number }>}
+ */
+export async function renderTrackToFile({ track, metadata, layers, crtScanlines, settings, job, onProgress = () => {} }) {
+  const fileApi = window.studioAPI?.exportFile;
+  if (!fileApi) throw new Error('Export needs the Electron app (media folder access).');
+
+  const { res, fps, format, quality, aa } = settings;
   const ss = AA_FACTOR[aa] || 1;
   const [width, height] = RESOLUTIONS[res];
   const bitrate = videoBitrate(res, fps, quality);
-  const job = { cancelled: false };
-  currentJob = job;
-
-  pausePlayback();
-  state.isExporting = true;
-  el.btnExport.disabled = true;
-  showModal({
-    title: 'Exporting video…',
-    track: state.metadata.trackName || track.name,
-    spec: `${width}×${height} • ${fps} fps • ${format.toUpperCase()} • ${(bitrate / 1e6).toFixed(1)} Mbit/s`
-  });
 
   let fileHandle = null;
   let output = null;
@@ -204,7 +221,7 @@ export async function exportCurrentTrack() {
 
   try {
     // 1. Decode audio
-    setProgress(0, 'Decoding audio…');
+    onProgress({ fraction: 0, text: 'Decoding audio…' });
     const response = await fetch(track.url);
     if (!response.ok) throw new Error(`Could not read audio file (${response.status})`);
     const decodeCtx = new OfflineAudioContext(2, 1, ANALYSIS_SAMPLE_RATE);
@@ -215,16 +232,19 @@ export async function exportCurrentTrack() {
     const totalFrames = Math.max(1, Math.ceil(duration * fps));
 
     // 2. Pick codecs and prepare assets
-    setProgress(0, 'Checking encoders…');
+    onProgress({ fraction: 0, text: 'Checking encoders…' });
     const codecs = await pickCodecs(format, width, height, fps, bitrate);
-    el.exportModalSpec.textContent =
-      `${width}×${height} • ${fps} fps • ${format.toUpperCase()} (${CODEC_LABELS[codecs.video]} + ${CODEC_LABELS[codecs.audio]})` +
-      ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ""} • ${formatTime(duration)}`;
+    onProgress({
+      fraction: 0,
+      text: 'Preparing…',
+      spec: `${width}×${height} • ${fps} fps • ${format.toUpperCase()} (${CODEC_LABELS[codecs.video]} + ${CODEC_LABELS[codecs.audio]})` +
+        ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ''} • ${formatTime(duration)}`
+    });
 
     const scene = {
-      layers: structuredClone(state.layers),
-      metadata: { ...state.metadata },
-      crtScanlines: state.crtScanlines
+      layers: structuredClone(layers),
+      metadata: { ...metadata },
+      crtScanlines
     };
     await waitForImages(scene.layers
       .filter((l) => l.visible && l.type === 'image-sprite')
@@ -232,8 +252,7 @@ export async function exportCurrentTrack() {
     await document.fonts.ready;
 
     // 3. Open the output file and the muxer
-    const filename = `${slugify(scene.metadata.trackName || track.name)}_${res}${fps}.${FORMATS[format].ext}`;
-    fileHandle = await fileApi.begin(filename);
+    fileHandle = await fileApi.begin(exportFilenameFor(scene.metadata.trackName || track.name, settings));
     const writable = new WritableStream({
       write: (chunk) => fileApi.write(fileHandle.id, chunk.data, chunk.position)
     });
@@ -269,7 +288,7 @@ export async function exportCurrentTrack() {
       bitrate,
       keyFrameInterval: 2,
       latencyMode: 'quality',
-      hardwareAcceleration: 'prefer-hardware'
+      hardwareAcceleration: codecs.hardwareAcceleration
     });
     output.addVideoTrack(videoSource, { frameRate: fps });
 
@@ -342,11 +361,12 @@ export async function exportCurrentTrack() {
         const done = i + 1;
         const speed = (done / fps) / Math.max(0.001, elapsed);
         const eta = ((totalFrames - done) / fps) / Math.max(0.001, speed);
-        setProgress(
-          done / totalFrames,
-          `Rendering frame ${done.toLocaleString()} / ${totalFrames.toLocaleString()}`,
-          `${formatTime(t)} / ${formatTime(duration)} • ${speed.toFixed(1)}× realtime • ~${formatTime(eta)} left`
-        );
+        onProgress({
+          fraction: done / totalFrames,
+          text: `Rendering frame ${done.toLocaleString()} / ${totalFrames.toLocaleString()}`,
+          stats: `${formatTime(t)} / ${formatTime(duration)} • ${speed.toFixed(1)}× realtime • ~${formatTime(eta)} left`,
+          speed
+        });
         previewCtx.drawImage(canvas, 0, 0, el.canvas.width, el.canvas.height);
         await yieldToUI();
       }
@@ -356,22 +376,12 @@ export async function exportCurrentTrack() {
 
     // 5. Finish the file
     if (job.cancelled) throw new ExportCancelled();
-    setProgress(1, 'Finalizing file…');
-    el.btnExportCancel.disabled = true;
+    onProgress({ fraction: 1, text: 'Finalizing file…', finalizing: true });
     await output.finalize();
     const result = await fileApi.end(fileHandle.id);
     fileHandle = null;
 
-    const elapsed = (performance.now() - startedAt) / 1000;
-    const mb = (result.size / (1024 * 1024)).toFixed(1);
-    finishModal({
-      title: 'Export complete',
-      ok: true,
-      text: `Saved ${result.filename} (${mb} MB) to media/exports`,
-      stats: `${formatTime(duration)} of video rendered in ${formatTime(elapsed)} (${(duration / elapsed).toFixed(1)}× realtime)`,
-      savedPath: result.path
-    });
-    setStatus(`Exported ${result.filename} (${mb} MB)`);
+    return { ...result, duration, elapsed: (performance.now() - startedAt) / 1000 };
   } catch (err) {
     if (output && output.state !== 'finalized' && output.state !== 'canceled') {
       await output.cancel().catch(() => {});
@@ -379,6 +389,55 @@ export async function exportCurrentTrack() {
     if (fileHandle) {
       await fileApi.abort(fileHandle.id).catch(() => {});
     }
+    throw err;
+  }
+}
+
+/** Export the track that is loaded in the player, with the single-export progress dialog. */
+export async function exportCurrentTrack() {
+  if (state.isExporting) return;
+  const track = state.track;
+  if (state.audioMode !== 'file' || !track) {
+    setStatus('Load a track first (Media Folder tab or 📂 Load Audio), then export.', 'warn');
+    return;
+  }
+
+  const job = { cancelled: false };
+  currentJob = job;
+  pausePlayback();
+  state.isExporting = true;
+  el.btnExport.disabled = true;
+  el.btnBatchExport.disabled = true;
+  showModal({
+    title: 'Exporting video…',
+    track: state.metadata.trackName || track.name,
+    spec: describeSettings()
+  });
+
+  try {
+    const result = await renderTrackToFile({
+      track,
+      metadata: state.metadata,
+      layers: state.layers,
+      crtScanlines: state.crtScanlines,
+      settings: { ...state.exportSettings },
+      job,
+      onProgress: ({ fraction, text, stats = '', spec, finalizing }) => {
+        if (spec) el.exportModalSpec.textContent = spec;
+        if (finalizing) el.btnExportCancel.disabled = true;
+        setProgress(fraction, text, stats);
+      }
+    });
+    const mb = (result.size / (1024 * 1024)).toFixed(1);
+    finishModal({
+      title: 'Export complete',
+      ok: true,
+      text: `Saved ${result.filename} (${mb} MB) to media/exports`,
+      stats: `${formatTime(result.duration)} of video rendered in ${formatTime(result.elapsed)} (${(result.duration / result.elapsed).toFixed(1)}× realtime)`,
+      savedPath: result.path
+    });
+    setStatus(`Exported ${result.filename} (${mb} MB)`);
+  } catch (err) {
     if (err instanceof ExportCancelled) {
       finishModal({ title: 'Export cancelled', ok: false, text: 'The partial file was deleted.' });
       setStatus('Export cancelled', 'warn');
@@ -390,6 +449,7 @@ export async function exportCurrentTrack() {
   } finally {
     state.isExporting = false;
     el.btnExport.disabled = false;
+    el.btnBatchExport.disabled = false;
     currentJob = null;
   }
 }

@@ -335,6 +335,20 @@ export function pausePlayback() {
   }
 }
 
+/** Stop everything and forget the loaded file (back to the synth test loop, not playing). */
+export function unloadTrack() {
+  stopSynthLoop();
+  el.audioEl.pause();
+  el.audioEl.removeAttribute('src');
+  el.audioEl.load();
+  state.track = null;
+  state.audioMode = 'synth';
+  state.isPlaying = false;
+  el.seekSlider.value = 0;
+  updateTransportUI();
+  emit('track-unloaded');
+}
+
 export function updateTransportUI() {
   el.btnPlayPause.textContent = state.isPlaying ? '⏸ Pause' : '▶ Play';
   if (state.audioMode === 'synth') {
