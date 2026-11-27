@@ -4,7 +4,8 @@
   "description": "SID & Paula Studio - Commodore 64 and Amiga music remix visualizer and video exporter",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
   },
   "keywords": [
     "c64",
@@ -16,10 +17,40 @@
     "electron"
   ],
   "devDependencies": {
-    "electron": ">=33.0.0"
+    "electron": "45.5.0",
+    "electron-builder": "26.18.1"
   },
   "dependencies": {
     "@mediabunny/aac-encoder": "1.65.2",
     "mediabunny": "1.65.2"
+  },
+  "build": {
+    "appId": "studio.sidpaula.visualizer",
+    "productName": "SID and Paula Studio",
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "portable": {
+      "artifactName": "SID-Paula-Studio-${version}-portable.exe"
+    }
   }
 }

@@ -3,7 +3,20 @@ const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 
-const MEDIA_DIR = path.join(__dirname, 'media');
+/**
+ * Where tracks, sprites, layouts and exports live:
+ *  - development (npm start): ./media in the project folder
+ *  - portable .exe: a "media" folder next to the .exe (electron-builder sets
+ *    PORTABLE_EXECUTABLE_DIR, because the app itself runs from a temp folder)
+ *  - other packaged builds: next to the executable
+ */
+function resolveMediaDir() {
+  if (!app.isPackaged) return path.join(__dirname, 'media');
+  const base = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
+  return path.join(base, 'media');
+}
+
+const MEDIA_DIR = resolveMediaDir();
 const TRACKS_DIR = path.join(MEDIA_DIR, 'tracks');
 const SPRITES_DIR = path.join(MEDIA_DIR, 'sprites');
 const EXPORTS_DIR = path.join(MEDIA_DIR, 'exports');
