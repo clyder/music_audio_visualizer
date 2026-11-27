@@ -233,6 +233,16 @@ function addField(parent, labelText, inputEl, full = false) {
   wrap.className = 'field' + (full ? ' full' : '');
   const lbl = document.createElement('label');
   lbl.textContent = labelText;
+  if (inputEl.type === 'range') {
+    // Live value readout next to every slider
+    const val = document.createElement('span');
+    val.className = 'val';
+    const decimals = (String(inputEl.step).split('.')[1] || '').length;
+    const show = () => { val.textContent = Number(inputEl.value).toFixed(decimals); };
+    show();
+    inputEl.addEventListener('input', show);
+    lbl.append(' ', val);
+  }
   wrap.append(lbl, inputEl);
   parent.appendChild(wrap);
 }
@@ -267,6 +277,66 @@ function makeRange(min, max, step, value, onChange) {
   r.value = value;
   r.oninput = () => onChange(parseFloat(r.value));
   return r;
+}
+
+function addNote(container, text) {
+  const note = document.createElement('div');
+  note.className = 'meta-note';
+  note.textContent = text;
+  const wrap = document.createElement('div');
+  wrap.className = 'field full';
+  wrap.appendChild(note);
+  container.appendChild(wrap);
+}
+
+/** "diamond_tone_00012.png" → "diamond_tone_" (null if the name has no frame number). */
+function framePrefix(name) {
+  const m = /^(.*?)(\d+)\.[^.]+$/.exec(name);
+  return m ? m[1] : null;
+}
+
+/**
+ * Image sequences found in media/sprites. Two kinds, each needing 2+ frames:
+ *  - numbered files sharing a name, e.g. diamond_tone_00000.png … (key "folder|diamond_tone_")
+ *  - a whole sub-folder of images (key "folder|*")
+ */
+function sequenceFolders() {
+  const groups = new Map();
+  const add = (key, label) => {
+    const g = groups.get(key) || { folder: key, label, count: 0 };
+    g.count++;
+    groups.set(key, g);
+  };
+  for (const sp of state.media.sprites) {
+    const prefix = framePrefix(sp.name);
+    if (prefix !== null) add(`${sp.folder}|${prefix}`, `${sp.folder ? `${sp.folder}/` : ''}${prefix}###`);
+    if (sp.folder) add(`${sp.folder}|*`, `${sp.folder}/ (whole folder)`);
+  }
+  return [...groups.values()]
+    .filter((g) => g.count >= 2)
+    .map((g) => ({ ...g, folder: g.folder, label: g.label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Frame URLs of a sequence (see sequenceFolders), in natural name order (2 before 10). */
+export function sequenceUrlsIn(key) {
+  if (!key) return [];
+  // Older layouts stored just a folder name
+  const [folder, prefix = '*'] = key.includes('|') ? key.split('|') : [key, '*'];
+  return state.media.sprites
+    .filter((sp) => sp.folder === folder && (prefix === '*' || framePrefix(sp.name) === prefix))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+    .map((sp) => sp.url);
+}
+
+/** Re-read the frame lists of sequence layers after the sprites folder changed. */
+export function refreshSequenceLayers() {
+  for (const layer of state.layers) {
+    if (layer.type === 'image-sprite' && layer.source === 'sequence' && layer.sequenceFolder) {
+      const urls = sequenceUrlsIn(layer.sequenceFolder);
+      if (urls.length) layer.sequenceUrls = urls;
+    }
+  }
 }
 
 /** [url, label] pairs for every image in media/sprites. */
@@ -404,7 +474,8 @@ export function renderInspector() {
     addField(container, 'Bar Count', makeRange(12, 96, 4, layer.barCount, (v) => { layer.barCount = v; }));
 
     addField(container, 'Color Blend', makeSelect([
-      ['smooth', 'Smooth gradient'],
+      ['smooth', 'Smooth gradient (within each LED)'],
+      ['interp', 'Smooth per LED (one blended colour each)'],
       ['zones', 'Hard zones (VU meter)']
     ], layer.colorMode || 'smooth', (v) => { layer.colorMode = v; }), true);
     addField(container, 'Top Color', makeColor(layer.colorB, (v) => { layer.colorB = v; }));
@@ -444,11 +515,13 @@ export function renderInspector() {
     }), true);
   } else if (layer.type === 'image-sprite') {
     addField(container, 'Image Source', makeSelect([
-      ['file', 'This image file'],
+      ['file', 'Single image / GIF / sprite sheet'],
+      ['sequence', 'Image sequence (folder of frames)'],
       ['track1', "Track's Game Sprite 1"],
       ['track2', "Track's Game Sprite 2"]
     ], layer.source || 'file', (v) => { layer.source = v; renderInspector(); }), true);
 
+    const isSequence = layer.source === 'sequence';
     if (!layer.source || layer.source === 'file') {
       const opts = [['', '— Choose from ./media/sprites —'], ...spriteOptions()];
       if (layer.imageUrl && !state.media.sprites.some((s) => s.url === layer.imageUrl)) {
@@ -464,14 +537,25 @@ export function renderInspector() {
           renderStageOverlay();
         }
       }), true);
+    } else if (isSequence) {
+      const folders = sequenceFolders();
+      const opts = [['', folders.length ? '— Choose a sequence from ./media/sprites —' : '— No numbered frames found yet —'],
+        ...folders.map(({ folder, label, count }) => [folder, `${label} (${count} frames)`])];
+      addField(container, 'Frame Sequence', makeSelect(opts, layer.sequenceFolder || '', (v) => {
+        layer.sequenceFolder = v;
+        layer.sequenceUrls = sequenceUrlsIn(v);
+        if (v) {
+          const [folder, prefix] = v.split('|');
+          const base = prefix && prefix !== '*' ? prefix.replace(/[ ._-]+$/, '') : folder.split('/').pop();
+          layer.name = `${base || 'Frames'} (sequence)`;
+          renderLayerList();
+          renderStageOverlay();
+        }
+        renderInspector();
+      }), true);
+      addNote(container, 'Numbered files (frame_001.png, frame_002.png, …) anywhere in media/sprites are detected as a sequence, or use a whole sub-folder. Frames play in number order.');
     } else {
-      const note = document.createElement('div');
-      note.className = 'meta-note';
-      note.textContent = 'Set the sprite per track in the Song Credits tab. GIF/WebP/APNG animate automatically.';
-      const wrap = document.createElement('div');
-      wrap.className = 'field full';
-      wrap.appendChild(note);
-      container.appendChild(wrap);
+      addNote(container, 'Set the sprite per track in the Song Credits tab. GIF/WebP/APNG animate automatically.');
     }
 
     addField(container, 'Animation', makeSelect([
@@ -479,10 +563,12 @@ export function renderInspector() {
       ['music', 'Driven by the music']
     ], layer.animMode || 'steady', (v) => { layer.animMode = v; }));
     addField(container, 'Anim Speed', makeRange(0, 4, 0.05, layer.animSpeed ?? 1, (v) => { layer.animSpeed = v; }));
-    addField(container, 'Sheet Columns', makeRange(1, 32, 1, layer.sheetCols ?? 1, (v) => { layer.sheetCols = v; }));
-    addField(container, 'Sheet Rows', makeRange(1, 16, 1, layer.sheetRows ?? 1, (v) => { layer.sheetRows = v; }));
-    addField(container, 'Sheet Frames (0 = all)', makeRange(0, 128, 1, layer.sheetFrames ?? 0, (v) => { layer.sheetFrames = v; }));
-    addField(container, 'Sheet FPS', makeRange(1, 30, 1, layer.sheetFps ?? 10, (v) => { layer.sheetFps = v; }));
+    if (!isSequence) {
+      addField(container, 'Sheet Columns', makeRange(1, 32, 1, layer.sheetCols ?? 1, (v) => { layer.sheetCols = v; }));
+      addField(container, 'Sheet Rows', makeRange(1, 16, 1, layer.sheetRows ?? 1, (v) => { layer.sheetRows = v; }));
+      addField(container, 'Sheet Frames (0 = all)', makeRange(0, 128, 1, layer.sheetFrames ?? 0, (v) => { layer.sheetFrames = v; }));
+    }
+    addField(container, isSequence ? 'Frames per Second' : 'Sheet FPS', makeRange(1, 60, 1, layer.sheetFps ?? 10, (v) => { layer.sheetFps = v; }));
 
     const crispChk = document.createElement('input');
     crispChk.type = 'checkbox';

@@ -22,6 +22,7 @@ export const el = {
   exportFpsSelect: $('exportFpsSelect'),
   exportFormatSelect: $('exportFormatSelect'),
   exportQualitySelect: $('exportQualitySelect'),
+  exportAaSelect: $('exportAaSelect'),
   btnExport: $('btnExport'),
   stageResBadge: $('stageResBadge'),
   seekSlider: $('seekSlider'),

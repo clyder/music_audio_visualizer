@@ -3,7 +3,7 @@
 import { state, makeLayer } from './state.js';
 import { el, setStatus, escapeHtml, on, emit, prettifyFilename } from './dom.js';
 import { loadTrack } from './audio-engine.js';
-import { addLayer, renderInspector } from './editor.js';
+import { addLayer, renderInspector, refreshSequenceLayers } from './editor.js';
 
 function emptyNote(text) {
   return `<div class="media-empty">${escapeHtml(text)}</div>`;
@@ -101,6 +101,7 @@ function applyMediaPayload(data) {
   };
   el.statusRight.textContent = `${state.media.tracks.length} tracks • ${state.media.sprites.length} sprites • ${state.media.exports.length} exports`;
   renderMediaLists();
+  refreshSequenceLayers();
   renderInspector(); // sprite dropdown may have changed
   emit('media-updated');
 }

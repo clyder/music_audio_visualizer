@@ -23,7 +23,7 @@ import { registerAacEncoder } from '@mediabunny/aac-encoder';
 import { state } from './state.js';
 import { el, setStatus, formatTime, on } from './dom.js';
 import { BufferAnalyzer, ANALYSIS_SAMPLE_RATE } from './analysis.js';
-import { createRuntime, renderScene, spriteUrlFor } from './scene.js';
+import { createRuntime, renderScene, spriteUrlsFor } from './scene.js';
 import { waitForImages } from './sprites.js';
 import { pausePlayback } from './audio-engine.js';
 
@@ -41,6 +41,9 @@ const YOUTUBE_BITRATE_MBPS = {
 };
 
 const QUALITY_MULTIPLIER = { youtube: 1, high: 2, max: 3 };
+
+/** Supersampling factor per antialiasing setting (render N× larger, then scale down). */
+const AA_FACTOR = { off: 1, '2x': 2, '3x': 3 };
 
 const FORMATS = {
   mp4: {
@@ -179,7 +182,8 @@ export async function exportCurrentTrack() {
     return;
   }
 
-  const { res, fps, format, quality } = state.exportSettings;
+  const { res, fps, format, quality, aa } = state.exportSettings;
+  const ss = AA_FACTOR[aa] || 1;
   const [width, height] = RESOLUTIONS[res];
   const bitrate = videoBitrate(res, fps, quality);
   const job = { cancelled: false };
@@ -215,7 +219,7 @@ export async function exportCurrentTrack() {
     const codecs = await pickCodecs(format, width, height, fps, bitrate);
     el.exportModalSpec.textContent =
       `${width}×${height} • ${fps} fps • ${format.toUpperCase()} (${CODEC_LABELS[codecs.video]} + ${CODEC_LABELS[codecs.audio]})` +
-      ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s • ${formatTime(duration)}`;
+      ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ""} • ${formatTime(duration)}`;
 
     const scene = {
       layers: structuredClone(state.layers),
@@ -224,7 +228,7 @@ export async function exportCurrentTrack() {
     };
     await waitForImages(scene.layers
       .filter((l) => l.visible && l.type === 'image-sprite')
-      .map((l) => spriteUrlFor(l, scene.metadata)));
+      .flatMap((l) => spriteUrlsFor(l, scene.metadata)));
     await document.fonts.ready;
 
     // 3. Open the output file and the muxer
@@ -248,6 +252,17 @@ export async function exportCurrentTrack() {
     // willReadFrequently must be *explicitly* false, or Chromium moves the canvas to slow
     // CPU rendering after the first few readbacks (~8 ms vs ~70 ms per 1080p frame).
     const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: false });
+
+    // Antialiasing: render the scene ss× larger, then scale down with high-quality filtering
+    let renderCtx = ctx;
+    if (ss > 1) {
+      const big = document.createElement('canvas');
+      big.width = width * ss;
+      big.height = height * ss;
+      renderCtx = big.getContext('2d', { alpha: false, willReadFrequently: false });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    }
 
     const videoSource = new VideoSampleSource({
       codec: codecs.video,
@@ -300,7 +315,8 @@ export async function exportCurrentTrack() {
       perf.audio += performance.now() - mark;
       mark = performance.now();
       const analysis = analyzer.analyzeAt(t, dt);
-      renderScene(ctx, runtime, scene, { t, dt, analysis, isExport: true });
+      renderScene(renderCtx, runtime, scene, { t, dt, analysis, isExport: true });
+      if (ss > 1) ctx.drawImage(renderCtx.canvas, 0, 0, width, height);
       const pixels = ctx.getImageData(0, 0, width, height).data;
       perf.render += performance.now() - mark;
       mark = performance.now();
@@ -383,7 +399,8 @@ export async function exportCurrentTrack() {
 // ---------------------------------------------------------------------------
 export function updateResolutionBadge() {
   const [w, h] = RESOLUTIONS[state.exportSettings.res];
-  el.stageResBadge.textContent = `Export ${w}×${h} • ${state.exportSettings.fps} fps`;
+  const aa = AA_FACTOR[state.exportSettings.aa] > 1 ? ` • ${state.exportSettings.aa} AA` : '';
+  el.stageResBadge.textContent = `Export ${w}×${h} • ${state.exportSettings.fps} fps${aa}`;
 }
 
 function syncSettingsUI() {
@@ -392,10 +409,12 @@ function syncSettingsUI() {
   if (!FORMATS[s.format]) s.format = 'mp4';
   if (!QUALITY_MULTIPLIER[s.quality]) s.quality = 'high';
   s.fps = Number(s.fps) === 30 ? 30 : 60;
+  if (!AA_FACTOR[s.aa]) s.aa = '2x';
   el.exportResSelect.value = s.res;
   el.exportFpsSelect.value = String(s.fps);
   el.exportFormatSelect.value = s.format;
   el.exportQualitySelect.value = s.quality;
+  el.exportAaSelect.value = s.aa;
   updateResolutionBadge();
 }
 
@@ -405,6 +424,7 @@ export function initExporter() {
   el.exportFpsSelect.addEventListener('change', () => { state.exportSettings.fps = Number(el.exportFpsSelect.value); updateResolutionBadge(); });
   el.exportFormatSelect.addEventListener('change', () => { state.exportSettings.format = el.exportFormatSelect.value; });
   el.exportQualitySelect.addEventListener('change', () => { state.exportSettings.quality = el.exportQualitySelect.value; });
+  el.exportAaSelect.addEventListener('change', () => { state.exportSettings.aa = el.exportAaSelect.value; updateResolutionBadge(); });
 
   el.btnExport.addEventListener('click', exportCurrentTrack);
   el.btnExportCancel.addEventListener('click', () => {

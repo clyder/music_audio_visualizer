@@ -505,6 +505,7 @@ function renderSpectrum(ctx, rc, layer, W, H, f, _energy, lrt) {
   const barW = Math.max(2, stepW * 0.72);
   const pal = spectrumPalette(layer);
   const zones = layer.colorMode === 'zones';
+  const interp = layer.colorMode === 'interp';
   const peakStyle = layer.peakStyle || 'cap';
   const peakColor = layer.peakColor || '#ffffff';
   const baseAlpha = ctx.globalAlpha;
@@ -516,6 +517,13 @@ function renderSpectrum(ctx, rc, layer, W, H, f, _energy, lrt) {
   grad.addColorStop(Math.min(1, Math.max(pal.midStart, pal.highStart)), pal.high);
   grad.addColorStop(1, pal.high);
   const colorAt = (frac) => (frac >= pal.highStart ? pal.high : frac >= pal.midStart ? pal.mid : pal.low);
+  // Smoothly interpolated solid colour at a height fraction (bottom → middle → top)
+  const blendAt = (frac) => {
+    if (frac <= 0) return pal.low;
+    if (frac < pal.midStart) return mixHex(pal.low, pal.mid, frac / pal.midStart);
+    if (frac < pal.highStart) return mixHex(pal.mid, pal.high, (frac - pal.midStart) / Math.max(1e-6, pal.highStart - pal.midStart));
+    return pal.high;
+  };
 
   // Peak caps fall with gravity; expressed per 60 Hz reference frame and scaled to dt
   const steps = Math.min(6, f.dt * 60);
@@ -550,7 +558,7 @@ function renderSpectrum(ctx, rc, layer, W, H, f, _energy, lrt) {
         const isLit = s < lit;
         if (!isLit && unlit <= 0) break;
         const sy = H / 2 - (s + 1) * pitch + (pitch - segH) / 2;
-        ctx.fillStyle = zones ? colorAt((s + 0.5) / rows) : grad;
+        ctx.fillStyle = zones ? colorAt((s + 0.5) / rows) : interp ? blendAt((s + 0.5) / rows) : grad;
         ctx.globalAlpha = baseAlpha * (isLit ? 1 : unlit);
         ctx.fillRect(bx, sy, barW, segH);
       }
@@ -568,7 +576,11 @@ function renderSpectrum(ctx, rc, layer, W, H, f, _energy, lrt) {
       }
     } else {
       const y0 = mode === 'mirror' ? -bh * 0.5 : H / 2 - bh;
-      if (zones && mode === 'mirror') {
+      if (interp) {
+        // Whole bar takes the blended colour of its current height
+        ctx.fillStyle = blendAt(mag);
+        ctx.fillRect(bx, y0, barW, bh);
+      } else if (zones && mode === 'mirror') {
         // Mirrored bars: one colour per bar, by its height
         ctx.fillStyle = colorAt(mag);
         ctx.fillRect(bx, y0, barW, bh);
@@ -762,6 +774,36 @@ function renderPixelSprite(ctx, rc, layer, W, H) {
   ctx.imageSmoothingEnabled = prevSmooth;
 }
 
+/**
+ * Image sequence: a folder of numbered frames played at `sheetFps`. All frames are requested
+ * up front; while a frame is still loading (preview only) the last shown frame is kept.
+ */
+function sequenceFrame(layer, lrt, clock) {
+  const urls = Array.isArray(layer.sequenceUrls) ? layer.sequenceUrls : [];
+  if (urls.length === 0) return null;
+  const key = urls.join('|');
+  if (lrt.seqKey !== key) {
+    urls.forEach((u) => getCustomImage(u));
+    lrt.seqKey = key;
+    lrt.seqLast = null;
+  }
+  const fps = Math.max(0.1, Number(layer.sheetFps) || 10);
+  const index = ((Math.floor(clock * fps) % urls.length) + urls.length) % urls.length;
+  const entry = getCustomImage(urls[index]);
+  if (entry.loaded) lrt.seqLast = entry;
+  const shown = entry.loaded ? entry : lrt.seqLast;
+  if (!shown) return null;
+  const img = shown.img;
+  return { source: img, sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
+}
+
+/** Every image URL a sprite layer may draw (used to preload before export). */
+export function spriteUrlsFor(layer, metadata) {
+  if (layer.source === 'sequence') return Array.isArray(layer.sequenceUrls) ? layer.sequenceUrls : [];
+  const url = spriteUrlFor(layer, metadata);
+  return url ? [url] : [];
+}
+
 /** Which image a sprite layer shows: its own file, or the current track's Game Sprite slot. */
 export function spriteUrlFor(layer, metadata) {
   if (layer.source === 'track1') return metadata?.sprite1 || '';
@@ -780,7 +822,9 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
   } else {
     lrt.animClock = f.t * speed;
   }
-  const frame = spriteFrame(entry, layer, lrt.animClock);
+  const frame = layer.source === 'sequence'
+    ? sequenceFrame(layer, lrt, lrt.animClock)
+    : spriteFrame(entry, layer, lrt.animClock);
 
   if (!frame) {
     if (f.isExport) return; // never bake the placeholder into a video
@@ -792,7 +836,8 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
     ctx.font = `600 ${Math.max(12, Math.round(H * 0.12))}px monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const hint = layer.source?.startsWith('track') ? 'No Game Sprite set for this track' : 'Select Image Sprite';
+    const hint = layer.source?.startsWith('track') ? 'No Game Sprite set for this track'
+      : layer.source === 'sequence' ? 'Choose an image sequence folder' : 'Select Image Sprite';
     ctx.fillText(hint, 0, 0, W * 0.95);
     return;
   }

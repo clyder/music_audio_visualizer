@@ -255,7 +255,8 @@ export const state = {
     res: '1080p',
     fps: 60,
     format: 'mp4',
-    quality: 'high'
+    quality: 'high',
+    aa: '2x'
   }
 };
 
