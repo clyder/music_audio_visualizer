@@ -7,16 +7,32 @@ contextBridge.exposeInMainWorld('studioAPI', {
     if (typeof callback !== 'function') {
       return () => {};
     }
-    const listener = (_event, payload) => {
-      callback(payload);
-    };
+    const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('media:changed', listener);
-    return () => {
-      ipcRenderer.removeListener('media:changed', listener);
-    };
+    return () => ipcRenderer.removeListener('media:changed', listener);
   },
 
-  saveExport: (filename, arrayBuffer) => {
-    return ipcRenderer.invoke('media:saveExport', filename, arrayBuffer);
+  importSprite: (filename, data) => ipcRenderer.invoke('media:importSprite', filename, data),
+  pickAudio: () => ipcRenderer.invoke('dialog:pickAudio'),
+  pickSprite: () => ipcRenderer.invoke('dialog:pickSprite'),
+  showInFolder: (fullPath) => ipcRenderer.invoke('shell:showItem', fullPath),
+
+  layouts: {
+    list: () => ipcRenderer.invoke('layouts:list'),
+    read: (name) => ipcRenderer.invoke('layouts:read', name),
+    write: (name, data) => ipcRenderer.invoke('layouts:write', name, data),
+    remove: (name) => ipcRenderer.invoke('layouts:delete', name)
+  },
+
+  trackInfo: {
+    readAll: () => ipcRenderer.invoke('trackInfo:readAll'),
+    write: (key, info) => ipcRenderer.invoke('trackInfo:write', key, info)
+  },
+
+  exportFile: {
+    begin: (filename) => ipcRenderer.invoke('export:begin', filename),
+    write: (id, data, position) => ipcRenderer.invoke('export:write', id, data, position),
+    end: (id) => ipcRenderer.invoke('export:end', id),
+    abort: (id) => ipcRenderer.invoke('export:abort', id)
   }
 });

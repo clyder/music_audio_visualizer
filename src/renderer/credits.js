@@ -1,0 +1,173 @@
+// Song credits / metadata, the YouTube description helper, and per-track credit memory.
+//
+// Credits typed for a track are saved to media/track-info.json (keyed by the track's path),
+// and restored automatically next time that track is loaded.
+
+import { state } from './state.js';
+import { el, on, prettifyFilename } from './dom.js';
+import { spriteOptions } from './editor.js';
+
+const FIELDS = [
+  [el.metaTrackName, 'trackName'],
+  [el.metaGame, 'game'],
+  [el.metaComposer, 'composer'],
+  [el.metaSystemYear, 'systemYear'],
+  [el.metaRemixer, 'remixer']
+];
+
+let trackInfo = {};
+let saveTimer = null;
+
+function guessSystem(text) {
+  const s = String(text).toLowerCase();
+  if (/(^|[^a-z0-9])c64([^a-z0-9]|$)|commodore.?64/.test(s)) return 'Commodore 64';
+  if (/amiga/.test(s)) return 'Commodore Amiga';
+  return '';
+}
+
+export function buildYouTubeCreditsText() {
+  const m = state.metadata;
+  return [
+    `Track: ${m.trackName || 'Untitled'}`,
+    `Game: ${m.game || 'N/A'}`,
+    `Original Composer: ${m.composer || 'N/A'}`,
+    `System / Year: ${m.systemYear || 'Commodore 64 / Amiga'}`,
+    `Remix / Visualizer: ${m.remixer || 'SID & Paula Studio'}`,
+    '',
+    'Created with SID & Paula Studio (C64 / Amiga Music Visualizer)'
+  ].join('\n');
+}
+
+export function syncMetadataInputs() {
+  for (const [input, key] of FIELDS) input.value = state.metadata[key] || '';
+  el.youtubeCreditsPreview.value = buildYouTubeCreditsText();
+  renderSpriteSlots();
+}
+
+function scheduleSave() {
+  const track = state.track;
+  if (!track || !window.studioAPI?.trackInfo) return;
+  clearTimeout(saveTimer);
+  el.metaSavedNote.textContent = 'Saving…';
+  saveTimer = setTimeout(async () => {
+    const info = { ...state.metadata };
+    trackInfo[track.key] = info;
+    try {
+      await window.studioAPI.trackInfo.write(track.key, info);
+      el.metaSavedNote.textContent = `✓ Saved for ${track.name}`;
+    } catch (err) {
+      el.metaSavedNote.textContent = `Could not save: ${err.message}`;
+    }
+  }, 600);
+}
+
+const normalize = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Sprites whose folder or file name appears in the track/game name, e.g.
+ * media/sprites/Turbo Outrun/car.gif for "Turbo_Outrun_c64_(Cover).mp3".
+ */
+function matchSprites(track, game) {
+  const haystack = normalize(`${track.name} ${game}`);
+  const scored = [];
+  for (const sp of state.media.sprites) {
+    const folder = normalize(sp.folder.split('/')[0]);
+    const file = normalize(sp.name.replace(/\.[^.]+$/, ''));
+    if (folder.length >= 4 && haystack.includes(folder)) scored.push([0, sp]);
+    else if (file.length >= 5 && haystack.includes(file)) scored.push([1, sp]);
+  }
+  scored.sort((a, b) => a[0] - b[0] || a[1].relPath.localeCompare(b[1].relPath));
+  return scored.map(([, sp]) => sp.url);
+}
+
+function applyTrackCredits(track) {
+  const saved = trackInfo[track.key];
+  const blank = { sprite1: '', sprite2: '' };
+  if (saved) {
+    state.metadata = { ...state.metadata, ...blank, ...saved };
+    el.metaSavedNote.textContent = `Credits restored for ${track.name}`;
+  } else {
+    state.metadata = {
+      trackName: prettifyFilename(track.name),
+      game: '',
+      composer: '',
+      systemYear: guessSystem(track.key),
+      // The channel credit usually stays the same from track to track
+      remixer: state.metadata.remixer,
+      ...blank
+    };
+    el.metaSavedNote.textContent = 'New track — credits you type here are remembered.';
+  }
+  if (!state.metadata.sprite1 && !state.metadata.sprite2) {
+    const [a = '', b = ''] = matchSprites(track, state.metadata.game);
+    state.metadata.sprite1 = a;
+    state.metadata.sprite2 = b;
+  }
+  syncMetadataInputs();
+}
+
+function renderSpriteSlots() {
+  for (const [select, key] of [[el.metaSprite1, 'sprite1'], [el.metaSprite2, 'sprite2']]) {
+    const current = state.metadata[key] || '';
+    select.innerHTML = '';
+    const options = [['', '— None —'], ...spriteOptions()];
+    if (current && !options.some(([url]) => url === current)) options.push([current, '(missing file)']);
+    for (const [url, label] of options) {
+      const opt = document.createElement('option');
+      opt.value = url;
+      opt.textContent = label;
+      select.appendChild(opt);
+    }
+    select.value = current;
+  }
+}
+
+export async function initCredits() {
+  if (window.studioAPI?.trackInfo) {
+    try {
+      trackInfo = (await window.studioAPI.trackInfo.readAll()) || {};
+    } catch {
+      trackInfo = {};
+    }
+  }
+
+  for (const [input, key] of FIELDS) {
+    input.addEventListener('input', () => {
+      state.metadata[key] = input.value;
+      el.youtubeCreditsPreview.value = buildYouTubeCreditsText();
+      scheduleSave();
+    });
+  }
+
+  el.btnCopyYouTubeCredits.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(buildYouTubeCreditsText());
+    } catch {
+      el.youtubeCreditsPreview.select();
+      document.execCommand('copy');
+    }
+    el.copyCreditsStatus.textContent = '✓ Copied YouTube credits to clipboard!';
+    setTimeout(() => { el.copyCreditsStatus.textContent = ''; }, 2800);
+  });
+
+  for (const [select, btn, key] of [
+    [el.metaSprite1, el.btnPickSprite1, 'sprite1'],
+    [el.metaSprite2, el.btnPickSprite2, 'sprite2']
+  ]) {
+    select.addEventListener('change', () => {
+      state.metadata[key] = select.value;
+      scheduleSave();
+    });
+    btn.addEventListener('click', async () => {
+      const img = await window.studioAPI?.pickSprite?.();
+      if (!img) return;
+      state.metadata[key] = img.url;
+      renderSpriteSlots();
+      scheduleSave();
+    });
+  }
+
+  on('track-loaded', applyTrackCredits);
+  on('media-updated', renderSpriteSlots);
+  syncMetadataInputs();
+}

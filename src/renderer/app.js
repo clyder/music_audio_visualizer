@@ -1,0 +1,98 @@
+// Entry point: wires all modules together and runs the live preview loop.
+
+import { state } from './state.js';
+import { el } from './dom.js';
+import { FFT_SIZE, createAnalysisState, analyzeWindow, decayAnalysis } from './analysis.js';
+import { createRuntime, renderScene } from './scene.js';
+import { wireTransport, sampleLiveAudio, filePlaybackTime, updateTransportUI, updateSeekUI } from './audio-engine.js';
+import { wireEditor, refreshEditor } from './editor.js';
+import { initCredits } from './credits.js';
+import { initMedia } from './media.js';
+import { initLayouts } from './layouts.js';
+import { initExporter } from './exporter.js';
+
+// ---------------------------------------------------------------------------
+// Live preview loop
+// ---------------------------------------------------------------------------
+const previewCtx = el.canvas.getContext('2d', { alpha: false });
+const liveRuntime = createRuntime();
+const liveAnalysis = createAnalysisState();
+const liveSamples = new Float32Array(FFT_SIZE);
+// Shared with the editor's response-curve graph (live spectrum + layer meters)
+state.live = { analysis: liveAnalysis, runtime: liveRuntime };
+
+let lastWallMs = null;
+let previewClock = 0;
+
+function updateMeters(bands) {
+  el.meterSub.style.width = `${Math.round(bands.sub * 100)}%`;
+  el.meterLowMid.style.width = `${Math.round(bands.lowMid * 100)}%`;
+  el.meterHighMid.style.width = `${Math.round(bands.highMid * 100)}%`;
+  el.meterTreble.style.width = `${Math.round(bands.treble * 100)}%`;
+  el.meterFull.style.width = `${Math.round(bands.full * 100)}%`;
+}
+
+function tick(nowMs) {
+  requestAnimationFrame(tick);
+  const dt = lastWallMs === null ? 1 / 60 : Math.min(0.1, Math.max(0, (nowMs - lastWallMs) / 1000));
+  lastWallMs = nowMs;
+
+  // The exporter draws its own progress preview onto the canvas while it runs
+  if (state.isExporting) return;
+
+  if (sampleLiveAudio(liveSamples)) {
+    analyzeWindow(liveAnalysis, liveSamples, dt);
+  } else {
+    decayAnalysis(liveAnalysis, dt);
+  }
+
+  // While a file plays, scene time follows the song position (exactly what the export uses);
+  // otherwise it keeps running so animations stay alive while editing.
+  const fileTime = filePlaybackTime();
+  previewClock = fileTime !== null ? fileTime : previewClock + dt;
+
+  renderScene(previewCtx, liveRuntime, state, { t: previewClock, dt, analysis: liveAnalysis, isExport: false });
+  updateMeters(liveAnalysis.bands);
+  updateSeekUI();
+}
+
+// ---------------------------------------------------------------------------
+// Panel tabs
+// ---------------------------------------------------------------------------
+function wireTabs(attr, panels) {
+  const buttons = document.querySelectorAll(`[${attr}]`);
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      buttons.forEach((b) => b.classList.toggle('active', b === btn));
+      const tab = btn.getAttribute(attr);
+      for (const [name, id] of Object.entries(panels)) {
+        document.getElementById(id).classList.toggle('hidden', name !== tab);
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap
+// ---------------------------------------------------------------------------
+async function main() {
+  wireTabs('data-left-tab', { layers: 'leftTabLayers', media: 'leftTabMedia' });
+  wireTabs('data-right-tab', { inspector: 'rightTabInspector', credits: 'rightTabCredits' });
+
+  wireTransport();
+  wireEditor();
+  initExporter();
+  refreshEditor();
+  updateTransportUI();
+  requestAnimationFrame(tick);
+
+  await initCredits();
+  await initMedia();
+  await initLayouts();
+}
+
+main().catch((err) => {
+  console.error(err);
+  el.statusLeft.textContent = `Startup error: ${err.message}`;
+  el.statusLeft.className = 'status-err';
+});

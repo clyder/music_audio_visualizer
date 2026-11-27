@@ -17,5 +17,9 @@
   ],
   "devDependencies": {
     "electron": ">=33.0.0"
+  },
+  "dependencies": {
+    "@mediabunny/aac-encoder": "1.65.2",
+    "mediabunny": "1.65.2"
   }
 }

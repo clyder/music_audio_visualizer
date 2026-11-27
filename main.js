@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -7,10 +7,12 @@ const MEDIA_DIR = path.join(__dirname, 'media');
 const TRACKS_DIR = path.join(MEDIA_DIR, 'tracks');
 const SPRITES_DIR = path.join(MEDIA_DIR, 'sprites');
 const EXPORTS_DIR = path.join(MEDIA_DIR, 'exports');
+const LAYOUTS_DIR = path.join(MEDIA_DIR, 'layouts');
+const TRACK_INFO_FILE = path.join(MEDIA_DIR, 'track-info.json');
 
-const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.opus', '.webm']);
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.opus']);
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
-const VIDEO_EXTENSIONS = new Set(['.webm', '.mp4', '.mkv']);
+const VIDEO_EXTENSIONS = new Set(['.webm', '.mp4', '.mkv', '.mov']);
 
 // Must be called before app.whenReady() so media:// supports fetch, Range streaming, and CORS-safe canvas/audio
 protocol.registerSchemesAsPrivileged([
@@ -27,96 +29,109 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function ensureMediaDirectories() {
-  for (const dir of [MEDIA_DIR, TRACKS_DIR, SPRITES_DIR, EXPORTS_DIR]) {
+  for (const dir of [MEDIA_DIR, TRACKS_DIR, SPRITES_DIR, EXPORTS_DIR, LAYOUTS_DIR]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
 
-function classifyExtension(ext) {
-  if (AUDIO_EXTENSIONS.has(ext)) return 'audio';
-  if (IMAGE_EXTENSIONS.has(ext)) return 'image';
-  if (VIDEO_EXTENSIONS.has(ext)) return 'video';
-  return null;
+function toMediaUrl(relPath) {
+  return `media://local/${relPath.split('/').map(encodeURIComponent).join('/')}`;
 }
 
-function scanDirectory(dirPath, category) {
+/** Recursively list files under `rootDir` whose extension is in `extensions`. */
+function scanTree(rootDir, extensions, category) {
   const items = [];
-  if (!fs.existsSync(dirPath)) return items;
-
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    const type = classifyExtension(ext);
-    if (!type) continue;
-
-    // In exports, only list exported videos; in tracks, audio; in sprites, images; in root media, audio/image
-    if (category === 'tracks' && type !== 'audio') continue;
-    if (category === 'sprites' && type !== 'image') continue;
-    if (category === 'exports' && type !== 'video') continue;
-    if (category === 'root' && type !== 'audio' && type !== 'image') continue;
-
-    const fullPath = path.join(dirPath, entry.name);
-    let stats = null;
+  const walk = (dir) => {
+    let entries;
     try {
-      stats = fs.statSync(fullPath);
+      entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-      continue;
+      return;
     }
-
-    const relPath = category === 'root'
-      ? entry.name
-      : `${category}/${entry.name}`;
-
-    const encodedRel = relPath.split('/').map(encodeURIComponent).join('/');
-    items.push({
-      name: entry.name,
-      category,
-      type,
-      ext,
-      size: stats.size,
-      mtimeMs: stats.mtimeMs,
-      relPath,
-      url: `media://local/${encodedRel}`
-    });
-  }
-
-  items.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!extensions.has(ext)) continue;
+      let stats;
+      try {
+        stats = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      const relPath = path.relative(MEDIA_DIR, fullPath).split(path.sep).join('/');
+      const folder = path.relative(rootDir, dir).split(path.sep).join('/');
+      items.push({
+        name: entry.name,
+        category,
+        folder,
+        ext,
+        size: stats.size,
+        mtimeMs: stats.mtimeMs,
+        relPath,
+        path: fullPath,
+        url: toMediaUrl(relPath)
+      });
+    }
+  };
+  walk(rootDir);
+  items.sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
   return items;
 }
 
 function listAllMedia() {
   ensureMediaDirectories();
-  const tracks = [
-    ...scanDirectory(TRACKS_DIR, 'tracks'),
-    ...scanDirectory(MEDIA_DIR, 'root').filter((item) => item.type === 'audio')
-  ];
-  const sprites = [
-    ...scanDirectory(SPRITES_DIR, 'sprites'),
-    ...scanDirectory(MEDIA_DIR, 'root').filter((item) => item.type === 'image')
-  ];
-  const exportsList = scanDirectory(EXPORTS_DIR, 'exports');
-
   return {
     mediaDir: MEDIA_DIR,
-    tracks,
-    sprites,
-    exports: exportsList,
-    files: [...tracks, ...sprites, ...exportsList]
+    tracks: scanTree(TRACKS_DIR, AUDIO_EXTENSIONS, 'tracks'),
+    sprites: scanTree(SPRITES_DIR, IMAGE_EXTENSIONS, 'sprites'),
+    exports: scanTree(EXPORTS_DIR, VIDEO_EXTENSIONS, 'exports').sort((a, b) => b.mtimeMs - a.mtimeMs)
   };
 }
 
-function sanitizeFilename(filename) {
-  const base = path.basename(String(filename || 'sid-paula-export.webm'));
+function sanitizeFilename(filename, fallback) {
+  const base = path.basename(String(filename || ''));
   const cleaned = base.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
-  const safe = cleaned || `sid-paula-export-${Date.now()}.webm`;
-  return safe.toLowerCase().endsWith('.webm') ? safe : `${safe}.webm`;
+  return cleaned || fallback;
+}
+
+/** Returns a path in `dir` for `filename` that does not exist yet (adds -2, -3, ...). */
+function uniquePath(dir, filename) {
+  const ext = path.extname(filename);
+  const stem = path.basename(filename, ext);
+  let candidate = path.join(dir, filename);
+  for (let i = 2; fs.existsSync(candidate); i++) {
+    candidate = path.join(dir, `${stem}-${i}${ext}`);
+  }
+  return candidate;
+}
+
+function toBuffer(data) {
+  if (Buffer.isBuffer(data)) return data;
+  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  throw new Error('Invalid binary payload');
 }
 
 function registerMediaProtocol() {
   protocol.handle('media', async (request) => {
     try {
       const reqUrl = new URL(request.url);
+      // media://ext/<id>/<name> serves a file the user explicitly picked outside ./media
+      if (reqUrl.hostname === 'ext') {
+        const id = reqUrl.pathname.replace(/^\/+/, '').split('/')[0];
+        const extPath = externalFiles.get(id);
+        if (!extPath || !fs.existsSync(extPath)) return new Response('Not found', { status: 404 });
+        const extResponse = await net.fetch(pathToFileURL(extPath).toString(), { headers: request.headers });
+        const extHeaders = new Headers(extResponse.headers);
+        extHeaders.set('Access-Control-Allow-Origin', '*');
+        return new Response(extResponse.body, { status: extResponse.status, statusText: extResponse.statusText, headers: extHeaders });
+      }
       if (reqUrl.hostname !== 'local') {
         return new Response('Invalid media host', { status: 400 });
       }
@@ -153,11 +168,25 @@ function registerMediaProtocol() {
   });
 }
 
-let watchers = [];
+// ---------------------------------------------------------------------------
+// Media folder watcher
+// ---------------------------------------------------------------------------
+let watcher = null;
 let watchDebounceTimer = null;
+let lastMediaSignature = '';
+const activeExportPaths = new Set();
 
-function notifyMediaChanged() {
+function mediaSignature(payload) {
+  return JSON.stringify([payload.tracks, payload.sprites, payload.exports]
+    .map((list) => list.map((f) => `${f.relPath}|${f.size}|${f.mtimeMs}`)));
+}
+
+function notifyMediaChanged({ force = false } = {}) {
   const payload = listAllMedia();
+  // Windows reports reads (access-time updates) as changes; only notify on real differences
+  const signature = mediaSignature(payload);
+  if (!force && signature === lastMediaSignature) return;
+  lastMediaSignature = signature;
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send('media:changed', payload);
@@ -165,34 +194,28 @@ function notifyMediaChanged() {
   }
 }
 
-function setupMediaWatchers() {
-  for (const w of watchers) {
-    try {
-      w.close();
-    } catch {
-      // ignore close errors
-    }
-  }
-  watchers = [];
-
-  const watchDirs = [MEDIA_DIR, TRACKS_DIR, SPRITES_DIR, EXPORTS_DIR];
-  for (const dir of watchDirs) {
-    try {
-      const watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
-        if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
-        watchDebounceTimer = setTimeout(() => {
-          ensureMediaDirectories();
-          notifyMediaChanged();
-        }, 180);
-      });
-      watcher.on('error', () => {});
-      watchers.push(watcher);
-    } catch {
-      // ignore watcher setup failures on unsupported filesystems
-    }
+function setupMediaWatcher() {
+  try {
+    watcher = fs.watch(MEDIA_DIR, { persistent: false, recursive: true }, (_eventType, filename) => {
+      const rel = String(filename || '').split(path.sep).join('/');
+      // Our own bookkeeping files and in-progress exports should not trigger rescans
+      if (rel.startsWith('layouts') || rel === 'track-info.json') return;
+      if (activeExportPaths.has(path.join(MEDIA_DIR, rel))) return;
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = setTimeout(() => {
+        ensureMediaDirectories();
+        notifyMediaChanged();
+      }, 250);
+    });
+    watcher.on('error', () => {});
+  } catch {
+    // ignore watcher setup failures on unsupported filesystems
   }
 }
 
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
 function createWindow() {
   const mainWindow = new BrowserWindow({
     width: 1480,
@@ -207,7 +230,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // Keep exporting at full speed even when the window is minimized / in the background
+      backgroundThrottling: false
     }
   });
 
@@ -220,57 +245,210 @@ function createWindow() {
     console.error('Failed to load index.html:', errorCode, errorDescription);
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-  setTimeout(() => {
-    if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-      mainWindow.show();
+  mainWindow.webContents.on('console-message', (event) => {
+    if (process.env.STUDIO_DEBUG) {
+      console.log(`[renderer:${event.level}] ${event.message}`);
     }
-  }, 1500);
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
 }
 
+// ---------------------------------------------------------------------------
+// IPC: media listing & sprite import
+// ---------------------------------------------------------------------------
 ipcMain.handle('media:list', async () => {
-  return listAllMedia();
+  const payload = listAllMedia();
+  lastMediaSignature = mediaSignature(payload);
+  return payload;
 });
 
-ipcMain.handle('media:saveExport', async (_event, filename, arrayBuffer) => {
+ipcMain.handle('media:importSprite', async (_event, filename, data) => {
   ensureMediaDirectories();
-  const safeName = sanitizeFilename(filename);
-  let targetPath = path.join(EXPORTS_DIR, safeName);
-
-  // Avoid overwriting an existing export with the exact same name
-  if (fs.existsSync(targetPath)) {
-    const ext = path.extname(safeName);
-    const stem = path.basename(safeName, ext);
-    targetPath = path.join(EXPORTS_DIR, `${stem}-${Date.now()}${ext}`);
+  const safeName = sanitizeFilename(filename, `sprite-${Date.now()}.png`);
+  const buffer = toBuffer(data);
+  // Re-use an identical file if it is already in the sprites folder
+  const existing = path.join(SPRITES_DIR, safeName);
+  if (fs.existsSync(existing) && fs.statSync(existing).size === buffer.length) {
+    const relPath = `sprites/${safeName}`;
+    return { name: safeName, relPath, url: toMediaUrl(relPath) };
   }
-
-  let buffer;
-  if (Buffer.isBuffer(arrayBuffer)) {
-    buffer = arrayBuffer;
-  } else if (ArrayBuffer.isView(arrayBuffer)) {
-    buffer = Buffer.from(arrayBuffer.buffer, arrayBuffer.byteOffset, arrayBuffer.byteLength);
-  } else if (arrayBuffer instanceof ArrayBuffer) {
-    buffer = Buffer.from(arrayBuffer);
-  } else {
-    throw new Error('Invalid export buffer payload');
-  }
-
+  const targetPath = uniquePath(SPRITES_DIR, safeName);
   await fs.promises.writeFile(targetPath, buffer);
-  const savedName = path.basename(targetPath);
-
-  return {
-    ok: true,
-    filename: savedName,
-    path: targetPath,
-    relPath: `exports/${savedName}`,
-    size: buffer.length
-  };
+  const relPath = `sprites/${path.basename(targetPath)}`;
+  return { name: path.basename(targetPath), relPath, url: toMediaUrl(relPath) };
 });
 
+// Files picked via the open dialog that live outside ./media (id -> absolute path)
+const externalFiles = new Map();
+let nextExternalId = 1;
+
+function isInsideMedia(fullPath) {
+  const rel = path.relative(MEDIA_DIR, fullPath);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+ipcMain.handle('dialog:pickAudio', async (event) => {
+  ensureMediaDirectories();
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Load audio track',
+    defaultPath: TRACKS_DIR,
+    properties: ['openFile'],
+    filters: [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS].map((e) => e.slice(1)) }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const fullPath = result.filePaths[0];
+  const name = path.basename(fullPath);
+  if (isInsideMedia(fullPath)) {
+    const relPath = path.relative(MEDIA_DIR, fullPath).split(path.sep).join('/');
+    return { name, key: relPath, url: toMediaUrl(relPath) };
+  }
+  const id = String(nextExternalId++);
+  externalFiles.set(id, fullPath);
+  return { name, key: fullPath, url: `media://ext/${id}/${encodeURIComponent(name)}` };
+});
+
+ipcMain.handle('dialog:pickSprite', async (event) => {
+  ensureMediaDirectories();
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Add image sprite',
+    defaultPath: SPRITES_DIR,
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: [...IMAGE_EXTENSIONS].map((e) => e.slice(1)) }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const fullPath = result.filePaths[0];
+  // Sprites are copied into ./media/sprites so saved layouts can always find them
+  let targetPath = fullPath;
+  if (!isInsideMedia(fullPath)) {
+    targetPath = uniquePath(SPRITES_DIR, sanitizeFilename(path.basename(fullPath), 'sprite.png'));
+    await fs.promises.copyFile(fullPath, targetPath);
+  }
+  const relPath = path.relative(MEDIA_DIR, targetPath).split(path.sep).join('/');
+  return { name: path.basename(targetPath), relPath, url: toMediaUrl(relPath) };
+});
+
+ipcMain.handle('shell:showItem', async (_event, fullPath) => {
+  const resolved = path.resolve(String(fullPath || ''));
+  if (!resolved.startsWith(MEDIA_DIR)) return false;
+  shell.showItemInFolder(resolved);
+  return true;
+});
+
+// ---------------------------------------------------------------------------
+// IPC: layouts (media/layouts/*.json)
+// ---------------------------------------------------------------------------
+function layoutPath(name) {
+  const safe = sanitizeFilename(String(name || '').replace(/\.json$/i, ''), '');
+  if (!safe) throw new Error('Invalid layout name');
+  return path.join(LAYOUTS_DIR, `${safe}.json`);
+}
+
+ipcMain.handle('layouts:list', async () => {
+  ensureMediaDirectories();
+  return fs.readdirSync(LAYOUTS_DIR, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json') && !e.name.startsWith('.'))
+    .map((e) => e.name.replace(/\.json$/i, ''))
+    .sort((a, b) => a.localeCompare(b));
+});
+
+ipcMain.handle('layouts:read', async (_event, name) => {
+  const file = name === '.autosave' ? path.join(LAYOUTS_DIR, '.autosave.json') : layoutPath(name);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(await fs.promises.readFile(file, 'utf8'));
+});
+
+ipcMain.handle('layouts:write', async (_event, name, data) => {
+  ensureMediaDirectories();
+  const file = name === '.autosave' ? path.join(LAYOUTS_DIR, '.autosave.json') : layoutPath(name);
+  await fs.promises.writeFile(file, JSON.stringify(data, null, 2), 'utf8');
+  return true;
+});
+
+ipcMain.handle('layouts:delete', async (_event, name) => {
+  const file = layoutPath(name);
+  if (fs.existsSync(file)) await fs.promises.unlink(file);
+  return true;
+});
+
+// ---------------------------------------------------------------------------
+// IPC: per-track credits (media/track-info.json)
+// ---------------------------------------------------------------------------
+async function readTrackInfo() {
+  try {
+    return JSON.parse(await fs.promises.readFile(TRACK_INFO_FILE, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+ipcMain.handle('trackInfo:readAll', async () => readTrackInfo());
+
+ipcMain.handle('trackInfo:write', async (_event, key, info) => {
+  const all = await readTrackInfo();
+  all[String(key)] = info;
+  await fs.promises.writeFile(TRACK_INFO_FILE, JSON.stringify(all, null, 2), 'utf8');
+  return true;
+});
+
+// ---------------------------------------------------------------------------
+// IPC: streaming video export (renderer encodes, main writes chunks to disk)
+// ---------------------------------------------------------------------------
+const openExports = new Map();
+let nextExportId = 1;
+
+ipcMain.handle('export:begin', async (_event, filename) => {
+  ensureMediaDirectories();
+  const safeName = sanitizeFilename(filename, `sid-paula-export-${Date.now()}.mp4`);
+  const targetPath = uniquePath(EXPORTS_DIR, safeName);
+  const handle = await fs.promises.open(targetPath, 'w');
+  const id = nextExportId++;
+  openExports.set(id, { handle, path: targetPath, bytes: 0 });
+  activeExportPaths.add(targetPath);
+  return { id, path: targetPath, filename: path.basename(targetPath) };
+});
+
+ipcMain.handle('export:write', async (_event, id, data, position) => {
+  const entry = openExports.get(id);
+  if (!entry) throw new Error('Export not open');
+  const buffer = toBuffer(data);
+  await entry.handle.write(buffer, 0, buffer.length, position);
+  entry.bytes = Math.max(entry.bytes, position + buffer.length);
+  return true;
+});
+
+async function closeExport(id, { remove }) {
+  const entry = openExports.get(id);
+  if (!entry) return null;
+  openExports.delete(id);
+  await entry.handle.close();
+  activeExportPaths.delete(entry.path);
+  if (remove) {
+    await fs.promises.unlink(entry.path).catch(() => {});
+  }
+  notifyMediaChanged();
+  return entry;
+}
+
+ipcMain.handle('export:end', async (_event, id) => {
+  const entry = await closeExport(id, { remove: false });
+  if (!entry) throw new Error('Export not open');
+  const size = fs.statSync(entry.path).size;
+  return { path: entry.path, filename: path.basename(entry.path), size };
+});
+
+ipcMain.handle('export:abort', async (_event, id) => {
+  await closeExport(id, { remove: true });
+  return true;
+});
+
+// ---------------------------------------------------------------------------
 app.whenReady().then(() => {
   ensureMediaDirectories();
   registerMediaProtocol();
-  setupMediaWatchers();
+  setupMediaWatcher();
   createWindow();
 
   app.on('activate', () => {
@@ -281,14 +459,14 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  for (const w of watchers) {
-    try {
-      w.close();
-    } catch {
-      // ignore
-    }
+  try {
+    watcher?.close();
+  } catch {
+    // ignore
   }
-  watchers = [];
+  for (const id of [...openExports.keys()]) {
+    closeExport(id, { remove: true });
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }
