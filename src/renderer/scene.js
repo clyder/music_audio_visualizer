@@ -358,6 +358,12 @@ function renderSmoke(ctx, rc, layer, W, H, f, energy, lrt) {
   s.globalCompositeOperation = 'source-over';
   s.globalAlpha = 1;
   s.clearRect(0, 0, bw, bh);
+  // A repeating pattern lets the GPU wrap the texture itself, so there are no tile edges
+  // (drawing separate tiles leaves visible seams where neighbouring copies meet)
+  if (!lrt.smokePattern || lrt.smokePatternCtx !== s) {
+    lrt.smokePattern = s.createPattern(tex, 'repeat');
+    lrt.smokePatternCtx = s;
+  }
 
   const speed = Number(layer.smokeSpeed ?? 0.04);
   const scale = Math.max(0.3, Number(layer.smokeScale ?? 1));
@@ -367,15 +373,17 @@ function renderSmoke(ctx, rc, layer, W, H, f, energy, lrt) {
     { k: 0.62, v: -1.6, a: 0.55 },
     { k: 1.7, v: 0.55, a: 0.6 }
   ];
+  s.fillStyle = lrt.smokePattern;
   for (const sh of sheets) {
     const th = bh * 1.1 * sh.k * scale;
     const tw = th * (tex.width / tex.height);
     const offset = (((f.t * speed * sh.v * bw) % tw) + tw) % tw;
     const yOff = bh - th + Math.sin(f.t * 0.13 * sh.v) * th * 0.05;
+    lrt.smokePattern.setTransform(
+      new DOMMatrix().translateSelf(-offset, yOff).scaleSelf(tw / tex.width, th / tex.height)
+    );
     s.globalAlpha = sh.a;
-    for (let x = -offset; x < bw; x += tw) {
-      s.drawImage(tex, x, yOff, tw + 1, th);
-    }
+    s.fillRect(0, 0, bw, bh);
   }
 
   // Fade towards the top, then tint
