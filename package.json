@@ -1,0 +1,21 @@
+{
+  "name": "sid-and-paula-studio",
+  "version": "1.0.0",
+  "description": "SID & Paula Studio - Commodore 64 and Amiga music remix visualizer and video exporter",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "keywords": [
+    "c64",
+    "amiga",
+    "sid",
+    "paula",
+    "chiptune",
+    "visualizer",
+    "electron"
+  ],
+  "devDependencies": {
+    "electron": ">=33.0.0"
+  }
+}
