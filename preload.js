@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('studioAPI', {
   },
 
   importSprite: (filename, data) => ipcRenderer.invoke('media:importSprite', filename, data),
+  downloadImage: (url, folder, baseName) => ipcRenderer.invoke('media:downloadImage', url, folder, baseName),
   pickAudio: () => ipcRenderer.invoke('dialog:pickAudio'),
   pickSprite: () => ipcRenderer.invoke('dialog:pickSprite'),
   pickVideo: () => ipcRenderer.invoke('dialog:pickVideo'),

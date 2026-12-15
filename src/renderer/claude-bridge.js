@@ -234,6 +234,7 @@ HOW TO ANSWER:
 - Colors are "#rrggbb".
 - Optionally add "credits": { "trackName", "game", "composer", "systemYear" } if you know them for this song (only facts you are sure of).
 - Optionally change "settings.export" (res, fps, format, quality, aa) and "settings.crtScanlines".
+- GAME LOGO: if you can search the web, find the game's logo (a transparent PNG or an SVG is best; Wikipedia / Wikimedia Commons, MobyGames, Lemon64 and Lemon Amiga are good sources). Add it as "assets": [{ "kind": "logo", "url": "<direct https link to the image file itself>", "page": "<web page where you found it>" }]. The url must open the image file (ending in .png, .svg, .jpg, .gif or .webp), not a web page. Only give links you actually found — never guess one. To show the logo, add an "image-sprite" layer with "source": "track1": the app puts the downloaded logo there. You may also add a title-screen image with "kind": "image" (it goes to "track2").
 - You can draw your own sprites: pixel art ("sprite" layer with "pixelArt") or vector art ("image-sprite" layer with "source": "svg" and "svgFrames"). Make them ORIGINAL designs inspired by the game's world and mood, not copies of the game's actual sprites or logos.
 
 REFERENCE:
@@ -505,7 +506,25 @@ export function sanitizeLayout(raw) {
     if (Object.keys(credits).length === 0) credits = null;
   }
 
-  return { layout: { layers, settings, channelCredit: data.channelCredit }, credits, report, info };
+  const assets = [];
+  for (const a of Array.isArray(data.assets) ? data.assets.slice(0, 4) : []) {
+    const url = String(a?.url || '').trim();
+    let host = '';
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'https:') host = u.hostname;
+    } catch {
+      // not a URL
+    }
+    if (!host) {
+      report.push(`• asset "${url.slice(0, 80)}" is not an https link — ignored`);
+      continue;
+    }
+    const kind = a.kind === 'image' ? 'image' : 'logo';
+    assets.push({ kind, url, host, page: typeof a.page === 'string' ? a.page.slice(0, 300) : '', slot: kind === 'logo' ? 'sprite1' : 'sprite2' });
+  }
+
+  return { layout: { layers, settings, channelCredit: data.channelCredit }, credits, report, info, assets };
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +537,8 @@ function openImport() {
   ui.text.value = '';
   ui.report.innerHTML = '';
   ui.report.classList.add('hidden');
+  ui.assets.innerHTML = '';
+  ui.assets.classList.add('hidden');
   ui.undo.classList.add('hidden');
   ui.apply.disabled = false;
   ui.modal.classList.remove('hidden');
@@ -536,6 +557,51 @@ function showReport(lines, ok) {
     div.className = line.startsWith('✓') ? 'ok' : line.startsWith('✗') ? 'fail' : ok ? 'note' : 'fail';
     div.textContent = line;
     ui.report.appendChild(div);
+  }
+}
+
+function folderForCredits() {
+  const m = state.metadata;
+  return (m.game || m.trackName || 'Downloads').replace(/[<>:"/\\|?*]+/g, ' ').trim().slice(0, 60) || 'Downloads';
+}
+
+function renderAssets(assets) {
+  ui.assets.innerHTML = '';
+  ui.assets.classList.toggle('hidden', assets.length === 0);
+  for (const asset of assets) {
+    const row = document.createElement('div');
+    row.className = 'claude-asset';
+    const info = document.createElement('div');
+    info.className = 'claude-asset-info';
+    const title = document.createElement('div');
+    title.textContent = `🖼 ${asset.kind === 'logo' ? 'Game logo' : 'Image'} from ${asset.host}`;
+    const link = document.createElement('div');
+    link.className = 'queue-sub';
+    link.textContent = asset.url;
+    link.title = asset.page ? `Found on: ${asset.page}` : asset.url;
+    const result = document.createElement('div');
+    result.className = 'queue-sub';
+    info.append(title, link, result);
+    const btn = document.createElement('button');
+    btn.className = 'accent-cyan';
+    btn.textContent = `⬇ Download & use as Game Sprite ${asset.slot === 'sprite1' ? 1 : 2}`;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      result.textContent = 'Downloading…';
+      try {
+        const saved = await window.studioAPI.downloadImage(asset.url, folderForCredits(), asset.kind === 'logo' ? 'logo' : 'title-screen');
+        applyCredits({ [asset.slot]: saved.url });
+        result.textContent = `✓ Saved ${saved.relPath} (${Math.round(saved.bytes / 1024)} kB) and set as Game Sprite ${asset.slot === 'sprite1' ? 1 : 2}${state.track ? ' for this song' : ''}.`;
+        result.style.color = 'var(--green)';
+        btn.textContent = '✓ Downloaded';
+      } catch (err) {
+        result.textContent = `✗ ${String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
+        result.style.color = 'var(--red)';
+        btn.disabled = false;
+      }
+    };
+    row.append(info, btn);
+    ui.assets.appendChild(row);
   }
 }
 
@@ -559,6 +625,7 @@ function applyImport() {
   if (result.report.length === 0) summary.push('✓ Every value was valid.');
   else summary.push(`${result.report.length} value(s) fixed or ignored:`, ...result.report);
   showReport(summary, true);
+  renderAssets(result.assets);
   ui.undo.classList.remove('hidden');
   setStatus(`Imported Claude's layout (${result.layout.layers.length} layers, ${result.report.length} fixes). Save it in Layouts to keep it.`);
 }
@@ -575,7 +642,7 @@ function undoImport() {
 
 export function initClaudeBridge() {
   for (const [key, id] of Object.entries({
-    modal: 'claudeImportModal', text: 'claudeImportText', report: 'claudeImportReport',
+    modal: 'claudeImportModal', text: 'claudeImportText', report: 'claudeImportReport', assets: 'claudeImportAssets',
     apply: 'claudeImportApply', undo: 'claudeImportUndo', close: 'claudeImportClose'
   })) {
     ui[key] = document.getElementById(id);

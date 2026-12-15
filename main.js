@@ -282,6 +282,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#090b12',
     title: 'SID & Paula Studio',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -318,6 +319,62 @@ ipcMain.handle('media:list', async () => {
   const payload = listAllMedia();
   lastMediaSignature = mediaSignature(payload);
   return payload;
+});
+
+// ---------------------------------------------------------------------------
+// Download an image (e.g. a game logo link found by Claude) into media/sprites/<folder>/
+// ---------------------------------------------------------------------------
+const DOWNLOAD_TYPES = {
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg'
+};
+const DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+function isPublicHttpsUrl(raw) {
+  let u;
+  try {
+    u = new URL(String(raw));
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  // No local or private-network addresses
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.localhost')) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host)) return false;
+  if (host.includes(':') || host === '[::1]') return false;
+  return true;
+}
+
+ipcMain.handle('media:downloadImage', async (_event, url, folder, baseName) => {
+  ensureMediaDirectories();
+  if (!isPublicHttpsUrl(url)) throw new Error('only https links to public websites are allowed');
+  const response = await fetch(url, {
+    redirect: 'follow',
+    signal: AbortSignal.timeout(20000),
+    headers: { 'User-Agent': 'SID-Paula-Studio/1.0 (desktop music visualizer)', Accept: 'image/*' }
+  });
+  if (!isPublicHttpsUrl(response.url || url)) throw new Error('the link redirected to a non-public address');
+  if (!response.ok) throw new Error(`the server answered ${response.status}`);
+  const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const ext = DOWNLOAD_TYPES[type];
+  if (!ext) throw new Error(`the link is not an image (${type || 'unknown type'}) — it may point to a web page instead of the image file`);
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > DOWNLOAD_MAX_BYTES) throw new Error('the image is larger than 10 MB');
+
+  // Read with a size cap (content-length can be missing or wrong)
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response.body) {
+    total += chunk.length;
+    if (total > DOWNLOAD_MAX_BYTES) throw new Error('the image is larger than 10 MB');
+    chunks.push(Buffer.from(chunk));
+  }
+  const dir = path.join(SPRITES_DIR, sanitizeFilename(folder, 'Downloads'));
+  fs.mkdirSync(dir, { recursive: true });
+  const target = uniquePath(dir, `${sanitizeFilename(baseName, 'logo')}${ext}`);
+  await fs.promises.writeFile(target, Buffer.concat(chunks));
+  const relPath = path.relative(MEDIA_DIR, target).split(path.sep).join('/');
+  return { name: path.basename(target), relPath, url: toMediaUrl(relPath), bytes: total, type };
 });
 
 ipcMain.handle('media:importSprite', async (_event, filename, data) => {
