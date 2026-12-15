@@ -12,6 +12,7 @@ import { initLayouts } from './layouts.js';
 import { initExporter } from './exporter.js';
 import { initBatch } from './batch.js';
 import { initReset } from './reset.js';
+import { initClaudeBridge } from './claude-bridge.js';
 
 // ---------------------------------------------------------------------------
 // Live preview loop
@@ -86,6 +87,7 @@ async function main() {
   initExporter();
   initBatch();
   initReset();
+  initClaudeBridge();
   refreshEditor();
   updateTransportUI();
   requestAnimationFrame(tick);

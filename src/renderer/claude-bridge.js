@@ -1,0 +1,488 @@
+// "Copy for Claude" / "Import from Claude": design a layout together with Claude in chat.
+//
+// Copy builds a prompt with the current layout as JSON plus a reference of every field and
+// its valid values. Import takes Claude's reply, finds the JSON in it, checks every value
+// against the same reference (fixing or dropping anything invalid) and applies it.
+// One table (FIELDS) drives both, so the reference Claude sees is exactly what is accepted.
+
+import { state, makeLayer, LAYER_TYPES, SUPERSCOPE_PRESETS } from './state.js';
+import { PIXEL_SPRITE_DEFS } from './sprites.js';
+import { CURVE_FREQS, CURVE_MAX_GAIN, CURVE_PRESETS } from './analysis.js';
+import { compileScopeFormula } from './scene.js';
+import { setStatus } from './dom.js';
+import { applyLayout, serializeLayout } from './layouts.js';
+import { applyCredits } from './credits.js';
+
+// ---------------------------------------------------------------------------
+// Field reference
+// ---------------------------------------------------------------------------
+// kind: 'number' (min/max), 'int', 'enum' (values), 'color', 'bool', 'text', 'formula',
+//       'curve', 'url', 'urls'
+const COMMON_FIELDS = {
+  name: { kind: 'text', doc: 'label shown in the layer list' },
+  visible: { kind: 'bool', doc: 'false hides the layer' },
+  x: { kind: 'number', min: -0.4, max: 1, doc: 'left edge, fraction of frame width (0 = left, 1 = right)' },
+  y: { kind: 'number', min: -0.4, max: 1, doc: 'top edge, fraction of frame height (0 = top)' },
+  w: { kind: 'number', min: 0.05, max: 1.4, doc: 'width, fraction of frame width' },
+  h: { kind: 'number', min: 0.05, max: 1.4, doc: 'height, fraction of frame height' },
+  opacity: { kind: 'number', min: 0.05, max: 1, doc: 'layer opacity' },
+  blend: { kind: 'enum', values: ['source-over', 'screen', 'lighter'], doc: 'source-over = normal, screen = soft light, lighter = additive glow' },
+  band: { kind: 'enum', values: [...Object.keys(CURVE_PRESETS), 'custom'], aliases: Object.fromEntries(Object.entries(CURVE_PRESETS).map(([k, p]) => [p.label.toLowerCase(), k])), doc: 'which part of the music drives the layer (preset name); set "custom" when giving your own curve' },
+  curve: { kind: 'curve', doc: `optional: ${CURVE_FREQS.length} gains 0..${CURVE_MAX_GAIN} for ${CURVE_FREQS.join(', ')} Hz — how strongly each frequency drives the layer (1 = normal). Overrides band.` },
+  scaleReact: { kind: 'number', min: 0, max: 1.2, doc: 'grows with the music (0 = no pulse)' },
+  hop: { kind: 'number', min: 0, max: 120, doc: 'jumps up with the music, pixels at 720p' },
+  glow: { kind: 'number', min: 0, max: 60, doc: 'glow radius with the music, pixels at 720p' },
+  tilt: { kind: 'number', min: -45, max: 45, doc: 'wobble angle with the music, degrees' }
+};
+
+const TYPE_FIELDS = {
+  backdrop: {
+    _doc: 'full-screen background: sky gradient, Amiga copper bars, perspective floor grid, fly-through stars, horizon haze. Usually the first (bottom) layer.',
+    style: { kind: 'enum', values: ['copper-grid', 'copper-bars', 'synth-grid', 'stars-only'], doc: 'background style' },
+    colorA: { kind: 'color', doc: 'sky top color' },
+    colorB: { kind: 'color', doc: 'sky bottom color' },
+    accent: { kind: 'color', doc: 'grid and copper bar color' },
+    gridSpeed: { kind: 'number', min: 0, max: 3, doc: 'floor grid scroll speed' },
+    gridFade: { kind: 'number', min: 0, max: 1, doc: 'how much far grid lines fade out' },
+    haze: { kind: 'number', min: 0, max: 1, doc: 'horizon haze strength' },
+    hazeColor: { kind: 'color', doc: 'horizon haze color' },
+    stars: { kind: 'int', min: 0, max: 400, doc: 'number of stars' },
+    starColor: { kind: 'color', doc: 'star color' },
+    starSpeed: { kind: 'number', min: 0, max: 1, doc: 'star fly speed' },
+    starReact: { kind: 'number', min: 0, max: 6, doc: 'how much stars speed up with the music' },
+    twinkle: { kind: 'number', min: 0, max: 1, doc: 'twinkle and random blink amount' }
+  },
+  starfield: {
+    _doc: 'separate 3D fly-through starfield (can sit in front of other layers).',
+    stars: { kind: 'int', min: 0, max: 600, doc: 'number of stars' },
+    starColor: { kind: 'color', doc: 'star color' },
+    starSize: { kind: 'number', min: 0.3, max: 4, doc: 'star size' },
+    starSpeed: { kind: 'number', min: 0, max: 1, doc: 'fly speed' },
+    starReact: { kind: 'number', min: 0, max: 6, doc: 'speed-up with the music' },
+    twinkle: { kind: 'number', min: 0, max: 1, doc: 'twinkle and blink amount' },
+    streak: { kind: 'number', min: 0, max: 1, doc: 'warp streak length' },
+    vpX: { kind: 'number', min: -0.5, max: 0.5, doc: 'vanishing point X within the layer' },
+    vpY: { kind: 'number', min: -0.5, max: 0.5, doc: 'vanishing point Y within the layer' }
+  },
+  smoke: {
+    _doc: 'drifting smoke / fog, fades towards the top of its box. Good at the bottom of the frame, in front.',
+    colorA: { kind: 'color', doc: 'smoke color' },
+    density: { kind: 'number', min: 0, max: 1, doc: 'how thick' },
+    smokeSpeed: { kind: 'number', min: 0, max: 0.3, doc: 'drift speed' },
+    smokeScale: { kind: 'number', min: 0.3, max: 3, doc: 'puff size' },
+    smokeReact: { kind: 'number', min: 0, max: 2, doc: 'pulse with the music' }
+  },
+  superscope: {
+    _doc: 'AVS-style "superscope": a line or dots drawn by x/y formulas. Formula variables: t = time (s), i or n = 0..1 along the line, v = waveform value -1..1 at that point, b = bass, m = mids, h = treble (0..1). Functions: sin cos tan asin acos atan atan2 abs sqrt sqr pow exp log min max floor ceil round sign, PI. Output roughly -1..1.',
+    preset: { kind: 'enum', values: [...Object.keys(SUPERSCOPE_PRESETS), 'custom'], doc: 'preset name; use "custom" with your own fx/fy' },
+    fx: { kind: 'formula', doc: 'x formula (JavaScript expression)' },
+    fy: { kind: 'formula', doc: 'y formula (JavaScript expression)' },
+    scopeMode: { kind: 'enum', values: ['lines', 'ribbon', 'dots'], doc: 'draw style' },
+    points: { kind: 'int', min: 48, max: 512, doc: 'number of points' },
+    lineWidth: { kind: 'number', min: 1, max: 8, doc: 'line width' },
+    colorA: { kind: 'color', doc: 'gradient start color' },
+    colorB: { kind: 'color', doc: 'gradient end color' }
+  },
+  spectrum: {
+    _doc: 'spectrum analyzer bars.',
+    specMode: { kind: 'enum', values: ['led', 'solid', 'mirror'], doc: 'segmented LED, solid bars or mirrored bars' },
+    barCount: { kind: 'int', min: 12, max: 96, doc: 'number of bars' },
+    colorMode: { kind: 'enum', values: ['smooth', 'interp', 'zones'], doc: 'smooth gradient, smooth per LED, or hard VU-meter zones' },
+    colorA: { kind: 'color', doc: 'bottom color' },
+    colorMid: { kind: 'color', doc: 'middle color' },
+    colorB: { kind: 'color', doc: 'top color' },
+    midStart: { kind: 'number', min: 0, max: 1, doc: 'height where the middle color starts' },
+    highStart: { kind: 'number', min: 0, max: 1, doc: 'height where the top color starts' },
+    peakColor: { kind: 'color', doc: 'peak marker color' },
+    peakStyle: { kind: 'enum', values: ['cap', 'led', 'off'], doc: 'falling cap, falling LED, or no peaks' },
+    ledRows: { kind: 'int', min: 4, max: 48, doc: 'LED rows (LED style)' },
+    ledGap: { kind: 'number', min: 0.05, max: 0.8, doc: 'gap between LEDs' },
+    unlitAlpha: { kind: 'number', min: 0, max: 0.5, doc: 'brightness of unlit LEDs' }
+  },
+  oscilloscope: {
+    _doc: 'waveform oscilloscope with phosphor afterglow.',
+    oscMode: { kind: 'enum', values: ['phosphor', 'filled', 'circle'], doc: 'trace style' },
+    lineWidth: { kind: 'number', min: 1, max: 8, doc: 'line width' },
+    fadeTime: { kind: 'number', min: 0.05, max: 2.5, doc: 'afterglow length in seconds' },
+    colorA: { kind: 'color', doc: 'trace color' },
+    colorB: { kind: 'color', doc: 'afterglow color' }
+  },
+  sprite: {
+    _doc: 'built-in pixel-art sprite.',
+    spriteKey: { kind: 'enum', values: Object.keys(PIXEL_SPRITE_DEFS), doc: 'which sprite' },
+    pixelCrisp: { kind: 'bool', doc: 'sharp pixels' }
+  },
+  'image-sprite': {
+    _doc: 'image from media/sprites (PNG, GIF, WebP, SVG; animated GIFs play), a numbered image sequence, or the current track\'s Game Sprite.',
+    source: { kind: 'enum', values: ['file', 'sequence', 'track1', 'track2'], doc: 'file = imageUrl, track1/track2 = the song\'s Game Sprite slots (safest choice, works for every song)' },
+    imageUrl: { kind: 'url', doc: 'one of the sprite URLs listed below' },
+    animMode: { kind: 'enum', values: ['steady', 'music'], doc: 'animation speed steady or driven by the music' },
+    animSpeed: { kind: 'number', min: 0, max: 4, doc: 'animation speed' },
+    sheetCols: { kind: 'int', min: 1, max: 32, doc: 'sprite sheet columns' },
+    sheetRows: { kind: 'int', min: 1, max: 16, doc: 'sprite sheet rows' },
+    sheetFrames: { kind: 'int', min: 0, max: 128, doc: 'sprite sheet frames (0 = all)' },
+    sheetFps: { kind: 'int', min: 1, max: 60, doc: 'frames per second (sheets and sequences)' },
+    pixelCrisp: { kind: 'bool', doc: 'sharp pixels' },
+    flipX: { kind: 'bool', doc: 'mirror horizontally' }
+  },
+  title: {
+    _doc: 'track title banner (text comes from the song credits).',
+    prefix: { kind: 'text', doc: 'small text above the title, e.g. "NOW PLAYING //"' },
+    align: { kind: 'enum', values: ['left', 'center', 'right'], doc: 'alignment' },
+    colorA: { kind: 'color', doc: 'title color' },
+    colorB: { kind: 'color', doc: 'prefix / accent color' }
+  },
+  credits: {
+    _doc: 'credits card: track, game, composer, system (text comes from the song credits).',
+    colorA: { kind: 'color', doc: 'text color' },
+    colorB: { kind: 'color', doc: 'labels and border color' },
+    bgAlpha: { kind: 'number', min: 0, max: 1, doc: 'card background opacity' }
+  }
+};
+
+/** Fields kept from the app's own data even though they are not in the reference. */
+const PASSTHROUGH = new Set(['imageName', 'sequenceFolder', 'sequenceUrls', 'waveGain']);
+
+const SETTINGS_SPEC = {
+  res: ['720p', '1080p', '1440p'],
+  fps: [30, 60],
+  format: ['mp4', 'webm'],
+  quality: ['youtube', 'high', 'max'],
+  aa: ['off', '2x', '3x']
+};
+
+function fieldsFor(type) {
+  return { ...COMMON_FIELDS, ...TYPE_FIELDS[type] };
+}
+
+function describeField(name, spec) {
+  let range = '';
+  if (spec.kind === 'number' || spec.kind === 'int') range = `${spec.kind === 'int' ? 'integer ' : ''}${spec.min}..${spec.max}`;
+  else if (spec.kind === 'enum') range = spec.values.map((v) => JSON.stringify(v)).join(' | ');
+  else if (spec.kind === 'color') range = '"#rrggbb"';
+  else if (spec.kind === 'bool') range = 'true | false';
+  else if (spec.kind === 'curve') range = `array of ${CURVE_FREQS.length} numbers`;
+  else range = 'string';
+  return `  - ${name}: ${range} — ${spec.doc}`;
+}
+
+function referenceText() {
+  const lines = [];
+  lines.push('Layer fields every layer has:');
+  for (const [name, spec] of Object.entries(COMMON_FIELDS)) lines.push(describeField(name, spec));
+  for (const type of LAYER_TYPES) {
+    const spec = TYPE_FIELDS[type];
+    if (!spec) continue;
+    lines.push('');
+    lines.push(`type "${type}": ${spec._doc}`);
+    for (const [name, s] of Object.entries(spec)) {
+      if (name !== '_doc') lines.push(describeField(name, s));
+    }
+  }
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Copy for Claude
+// ---------------------------------------------------------------------------
+function buildPrompt() {
+  const layout = serializeLayout('Claude design');
+  delete layout.savedAt;
+  const m = state.metadata;
+  const song = state.track
+    ? `${m.trackName || state.track.name}${m.game ? ` — game: ${m.game}` : ''}${m.composer ? `, composer: ${m.composer}` : ''}${m.systemYear ? `, ${m.systemYear}` : ''}`
+    : '(no song loaded)';
+  const sprites = state.media.sprites.slice(0, 60).map((s) => `  - ${s.url}`).join('\n') || '  (none)';
+  const presets = Object.entries(SUPERSCOPE_PRESETS).map(([k, p]) => `${k} (${p.label})`).join(', ');
+
+  return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). Please design a new visual layout for it.
+
+WHAT I WANT:
+<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". >>>
+
+Current song: ${song}
+
+HOW TO ANSWER:
+- Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.
+- Keep "app": "sid-paula-studio" and "version": 1.
+- "layers" is drawn bottom first (the first layer is the background). You may change, add, remove and reorder layers, but use only the layer types and fields listed in the reference. Leave out "id".
+- The frame is 16:9. x/y/w/h are fractions of the frame (0..1).
+- Colors are "#rrggbb".
+- Optionally add "credits": { "trackName", "game", "composer", "systemYear" } if you know them for this song (only facts you are sure of).
+- Optionally change "settings.export" (res, fps, format, quality, aa) and "settings.crtScanlines".
+
+REFERENCE:
+${referenceText()}
+
+Superscope presets: ${presets}
+Pixel sprites: ${Object.keys(PIXEL_SPRITE_DEFS).join(', ')}
+Image sprites available in media/sprites:
+${sprites}
+Export settings: res ${SETTINGS_SPEC.res.join('/')}, fps 30/60, format mp4/webm, quality youtube/high/max, aa off/2x/3x.
+
+CURRENT LAYOUT (example of the format):
+\`\`\`json
+${JSON.stringify(layout, null, 2)}
+\`\`\`
+`;
+}
+
+async function copyForClaude() {
+  const text = buildPrompt();
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  setStatus(`Copied a ${Math.round(text.length / 1000)} kB prompt for Claude. Paste it into Claude chat and replace the <<< … >>> line with your idea.`);
+}
+
+// ---------------------------------------------------------------------------
+// Import from Claude: find, validate and repair the JSON
+// ---------------------------------------------------------------------------
+
+/** Find the layout JSON in a chat reply: a ```json block, any ``` block, or the first {...}. */
+export function extractJson(text) {
+  const blocks = [...String(text).matchAll(/```(?:json|JSON)?\s*\n?([\s\S]*?)```/g)].map((m) => m[1]);
+  const candidates = [...blocks];
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
+  let lastError = null;
+  for (const c of candidates) {
+    try {
+      return JSON.parse(c.trim());
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw new Error(lastError ? `The JSON in the reply is not valid: ${lastError.message}` : 'No JSON found in the pasted text.');
+}
+
+function normalizeColor(value) {
+  const s = String(value ?? '').trim();
+  let m = /^#?([0-9a-f]{6})$/i.exec(s);
+  if (m) return `#${m[1].toLowerCase()}`;
+  m = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+  if (m) return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase();
+  m = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(s);
+  if (m) return `#${[m[1], m[2], m[3]].map((x) => Math.min(255, Number(x)).toString(16).padStart(2, '0')).join('')}`;
+  return null;
+}
+
+/**
+ * Check one value against its spec. Returns { value } when usable (possibly repaired) and
+ * a note when something was changed, or { drop: true, note } when it cannot be used.
+ */
+function checkValue(spec, value, layer) {
+  switch (spec.kind) {
+    case 'number':
+    case 'int': {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return { drop: true, note: 'not a number' };
+      let v = spec.kind === 'int' ? Math.round(n) : n;
+      v = Math.min(spec.max, Math.max(spec.min, v));
+      return { value: v, note: v !== n ? `clamped ${n} → ${v}` : null };
+    }
+    case 'enum': {
+      const wanted = String(value).toLowerCase();
+      const hit = spec.values.find((x) => String(x).toLowerCase() === wanted) ?? spec.aliases?.[wanted];
+      return hit !== undefined ? { value: hit } : { drop: true, note: `"${value}" is not one of ${spec.values.join(', ')}` };
+    }
+    case 'color': {
+      const c = normalizeColor(value);
+      if (!c) return { drop: true, note: `"${value}" is not a color` };
+      return { value: c, note: c !== value ? `color ${value} → ${c}` : null };
+    }
+    case 'bool':
+      if (typeof value === 'boolean') return { value };
+      if (value === 'true' || value === 'false') return { value: value === 'true' };
+      return { drop: true, note: 'not true/false' };
+    case 'text':
+      return { value: String(value).slice(0, 120) };
+    case 'formula': {
+      const formula = String(value).trim().slice(0, 600);
+      const probe = compileScopeFormula({ ...layer, fx: formula, fy: formula });
+      if (probe.error) return { drop: true, note: `formula error: ${probe.error}` };
+      return { value: formula };
+    }
+    case 'curve': {
+      if (!Array.isArray(value) || value.length !== CURVE_FREQS.length) return { drop: true, note: `needs ${CURVE_FREQS.length} numbers` };
+      const gains = value.map((g) => Math.min(CURVE_MAX_GAIN, Math.max(0, Number(g) || 0)));
+      const changed = gains.some((g, k) => g !== Number(value[k]));
+      return { value: gains, note: changed ? `values limited to 0..${CURVE_MAX_GAIN}` : null };
+    }
+    case 'url': {
+      const url = String(value);
+      if (!url || state.media.sprites.some((s) => s.url === url)) return { value: url };
+      const byName = state.media.sprites.find((s) => url.endsWith(encodeURIComponent(s.name)) || url.endsWith(s.name));
+      if (byName) return { value: byName.url, note: `matched ${url} to ${byName.name}` };
+      return { drop: true, note: `${url} is not in media/sprites` };
+    }
+    default:
+      return { value };
+  }
+}
+
+/**
+ * Turn a parsed reply into a clean layout. Returns { layout, credits, report } where report
+ * lists every fix, so nothing is changed silently.
+ */
+export function sanitizeLayout(raw) {
+  const report = [];
+  const data = Array.isArray(raw) ? { layers: raw } : raw;
+  if (!data || typeof data !== 'object') throw new Error('The JSON is not a layout object.');
+  const inLayers = Array.isArray(data.layers) ? data.layers : null;
+  if (!inLayers || inLayers.length === 0) throw new Error('The JSON has no "layers" list.');
+
+  const layers = [];
+  inLayers.forEach((src, index) => {
+    const label = `layer ${index + 1}${src?.name ? ` "${src.name}"` : ''}`;
+    if (!src || typeof src !== 'object') {
+      report.push(`✗ ${label}: not an object — skipped`);
+      return;
+    }
+    const type = String(src.type || '').toLowerCase();
+    if (!TYPE_FIELDS[type]) {
+      report.push(`✗ ${label}: unknown type "${src.type}" — skipped`);
+      return;
+    }
+    const fields = fieldsFor(type);
+    const defaults = makeLayer(type);
+    const clean = { type };
+    for (const [key, value] of Object.entries(src)) {
+      if (key === 'type' || key === 'id') continue;
+      if (PASSTHROUGH.has(key)) {
+        clean[key] = value;
+        continue;
+      }
+      const spec = fields[key];
+      if (!spec || key === '_doc') {
+        report.push(`• ${label}: ignored unknown field "${key}"`);
+        continue;
+      }
+      const res = checkValue(spec, value, { ...defaults, ...clean });
+      if (res.drop) {
+        report.push(`• ${label}: ${key} ${res.note} — kept default`);
+      } else {
+        clean[key] = res.value;
+        if (res.note) report.push(`• ${label}: ${key} ${res.note}`);
+      }
+    }
+    if (Array.isArray(clean.curve) && !src.band) clean.band = 'custom';
+    if ((clean.fx || clean.fy) && !src.preset) clean.preset = 'custom';
+    layers.push(clean);
+  });
+  if (layers.length === 0) throw new Error('None of the layers could be used.');
+
+  const settings = {};
+  if (typeof data.settings?.crtScanlines === 'boolean') settings.crtScanlines = data.settings.crtScanlines;
+  const exp = data.settings?.export;
+  if (exp && typeof exp === 'object') {
+    settings.export = {};
+    for (const [key, allowed] of Object.entries(SETTINGS_SPEC)) {
+      if (exp[key] === undefined) continue;
+      const hit = allowed.find((v) => String(v).toLowerCase() === String(exp[key]).toLowerCase());
+      if (hit !== undefined) settings.export[key] = hit;
+      else report.push(`• export ${key} "${exp[key]}" not supported — kept current`);
+    }
+  }
+
+  let credits = null;
+  if (data.credits && typeof data.credits === 'object') {
+    credits = {};
+    for (const key of ['trackName', 'game', 'composer', 'systemYear']) {
+      if (typeof data.credits[key] === 'string' && data.credits[key].trim()) credits[key] = data.credits[key].trim().slice(0, 160);
+    }
+    if (Object.keys(credits).length === 0) credits = null;
+  }
+
+  return { layout: { layers, settings, channelCredit: data.channelCredit }, credits, report };
+}
+
+// ---------------------------------------------------------------------------
+// Import dialog
+// ---------------------------------------------------------------------------
+const ui = {};
+let undoSnapshot = null;
+
+function openImport() {
+  ui.text.value = '';
+  ui.report.innerHTML = '';
+  ui.report.classList.add('hidden');
+  ui.undo.classList.add('hidden');
+  ui.apply.disabled = false;
+  ui.modal.classList.remove('hidden');
+  ui.text.focus();
+}
+
+function closeImport() {
+  ui.modal.classList.add('hidden');
+}
+
+function showReport(lines, ok) {
+  ui.report.classList.remove('hidden');
+  ui.report.innerHTML = '';
+  for (const line of lines) {
+    const div = document.createElement('div');
+    div.className = line.startsWith('✓') ? 'ok' : line.startsWith('✗') ? 'fail' : ok ? 'note' : 'fail';
+    div.textContent = line;
+    ui.report.appendChild(div);
+  }
+}
+
+function applyImport() {
+  let result;
+  try {
+    result = sanitizeLayout(extractJson(ui.text.value));
+  } catch (err) {
+    showReport([`✗ ${err.message}`], false);
+    return;
+  }
+
+  undoSnapshot = {
+    layout: serializeLayout('undo'),
+    metadata: { ...state.metadata }
+  };
+  applyLayout(result.layout);
+  if (result.credits) applyCredits(result.credits);
+
+  const summary = [`✓ Applied ${result.layout.layers.length} layers${result.credits ? ' and the song credits' : ''}${result.layout.settings.export ? ' and export settings' : ''}.`];
+  if (result.report.length === 0) summary.push('✓ Every value was valid.');
+  else summary.push(`${result.report.length} value(s) fixed or ignored:`, ...result.report);
+  showReport(summary, true);
+  ui.undo.classList.remove('hidden');
+  setStatus(`Imported Claude's layout (${result.layout.layers.length} layers, ${result.report.length} fixes). Save it in Layouts to keep it.`);
+}
+
+function undoImport() {
+  if (!undoSnapshot) return;
+  applyLayout(undoSnapshot.layout);
+  applyCredits(undoSnapshot.metadata);
+  undoSnapshot = null;
+  ui.undo.classList.add('hidden');
+  showReport(['✓ Restored the layout from before the import.'], true);
+  setStatus('Import undone');
+}
+
+export function initClaudeBridge() {
+  for (const [key, id] of Object.entries({
+    modal: 'claudeImportModal', text: 'claudeImportText', report: 'claudeImportReport',
+    apply: 'claudeImportApply', undo: 'claudeImportUndo', close: 'claudeImportClose'
+  })) {
+    ui[key] = document.getElementById(id);
+  }
+  document.getElementById('btnCopyForClaude').addEventListener('click', copyForClaude);
+  document.getElementById('btnImportFromClaude').addEventListener('click', openImport);
+  ui.apply.addEventListener('click', applyImport);
+  ui.undo.addEventListener('click', undoImport);
+  ui.close.addEventListener('click', closeImport);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !ui.modal.classList.contains('hidden')) closeImport();
+  });
+}

@@ -999,3 +999,28 @@ input[type="color"] {
 .batch-tag.pending { border-color: rgba(255, 184, 56, 0.5); color: var(--amber); }
 .batch-tag.failed, .batch-tag.missing { border-color: rgba(255, 77, 109, 0.6); color: var(--red); }
 .batch-tag.cancelled { color: var(--text-2); }
+
+/* Claude chat bridge */
+.layout-row .claude-btn {
+  flex: 1;
+  font-size: 11px;
+  padding: 5px 6px;
+  background: rgba(217, 119, 87, 0.14);
+  border-color: rgba(217, 119, 87, 0.55);
+  color: #f0a988;
+}
+
+.claude-import-text {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.claude-report {
+  height: auto;
+  max-height: 30vh;
+}
+
+.claude-report .note { color: var(--amber); }

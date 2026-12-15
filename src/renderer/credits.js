@@ -44,6 +44,18 @@ export function syncMetadataInputs() {
   renderSpriteSlots();
 }
 
+/**
+ * Set some credit fields from outside the form (e.g. imported from Claude). Updates the form,
+ * and saves them for the loaded song unless { save: false }.
+ */
+export function applyCredits(partial, { save = true } = {}) {
+  for (const key of ['trackName', 'game', 'composer', 'systemYear', 'remixer', 'sprite1', 'sprite2']) {
+    if (typeof partial?.[key] === 'string') state.metadata[key] = partial[key];
+  }
+  syncMetadataInputs();
+  if (save) scheduleSave();
+}
+
 function scheduleSave() {
   const track = state.track;
   if (!track || !window.studioAPI?.trackInfo) return;

@@ -11,7 +11,14 @@ const { pathToFileURL } = require('url');
  *  - other packaged builds: next to the executable
  */
 function resolveMediaDir() {
-  if (!app.isPackaged) return path.join(__dirname, 'media');
+  if (!app.isPackaged) {
+    // Development: ./media in the project, or the media folder one level up when the code
+    // lives in a sub-folder next to the portable .exe (e.g. <app>/_src + <app>/media)
+    const local = path.join(__dirname, 'media');
+    const parent = path.join(__dirname, '..', 'media');
+    if (!fs.existsSync(local) && fs.existsSync(parent)) return parent;
+    return local;
+  }
   const base = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
   return path.join(base, 'media');
 }
