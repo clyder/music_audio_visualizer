@@ -4,7 +4,7 @@
 // "runtime" (oscilloscope trails, spectrum peak caps). The live preview and the offline
 // exporter each own their own runtime, so they never interfere with each other.
 
-import { getPixelSpriteCanvas, getCustomImage, spriteFrame } from './sprites.js';
+import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgDataUrl } from './sprites.js';
 import { curveEnergyRaw, smoothEnergy, layerCurve } from './analysis.js';
 
 /** Reference resolution all pixel sizes are designed for. */
@@ -773,8 +773,12 @@ function fitContain(srcW, srcH, W, H) {
   return [dw, dh];
 }
 
-function renderPixelSprite(ctx, rc, layer, W, H) {
-  const spriteCanvas = getPixelSpriteCanvas(layer.spriteKey || 'boing');
+function renderPixelSprite(ctx, rc, layer, W, H, f) {
+  // Custom pixel art stored in the layout (e.g. drawn by Claude) replaces the built-in sprite
+  const art = layer.pixelArt ? pixelArtFrames(layer.pixelArt) : null;
+  const spriteCanvas = art
+    ? art.frames[Math.floor(f.t * art.fps * (Number(layer.animSpeed) || 1)) % art.frames.length]
+    : getPixelSpriteCanvas(layer.spriteKey || 'boing');
   const prevSmooth = ctx.imageSmoothingEnabled;
   ctx.imageSmoothingEnabled = layer.pixelCrisp === false;
   const [dw, dh] = fitContain(spriteCanvas.width, spriteCanvas.height, W, H);
@@ -786,8 +790,17 @@ function renderPixelSprite(ctx, rc, layer, W, H) {
  * Image sequence: a folder of numbered frames played at `sheetFps`. All frames are requested
  * up front; while a frame is still loading (preview only) the last shown frame is kept.
  */
+/** SVG frames stored in the layout, as image URLs. */
+function svgFrameUrls(layer) {
+  return Array.isArray(layer.svgFrames)
+    ? layer.svgFrames.filter((svg) => typeof svg === 'string' && svg.trim()).map(svgDataUrl).filter(Boolean)
+    : [];
+}
+
 function sequenceFrame(layer, lrt, clock) {
-  const urls = Array.isArray(layer.sequenceUrls) ? layer.sequenceUrls : [];
+  const urls = layer.source === 'svg'
+    ? svgFrameUrls(layer)
+    : (Array.isArray(layer.sequenceUrls) ? layer.sequenceUrls : []);
   if (urls.length === 0) return null;
   const key = urls.join('|');
   if (lrt.seqKey !== key) {
@@ -802,12 +815,15 @@ function sequenceFrame(layer, lrt, clock) {
   const shown = entry.loaded ? entry : lrt.seqLast;
   if (!shown) return null;
   const img = shown.img;
-  return { source: img, sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
+  const sw = img.naturalWidth || 512;
+  const sh = img.naturalHeight || 512;
+  return { source: img, sx: 0, sy: 0, sw, sh };
 }
 
 /** Every image URL a sprite layer may draw (used to preload before export). */
 export function spriteUrlsFor(layer, metadata) {
   if (layer.source === 'sequence') return Array.isArray(layer.sequenceUrls) ? layer.sequenceUrls : [];
+  if (layer.source === 'svg') return svgFrameUrls(layer);
   const url = spriteUrlFor(layer, metadata);
   return url ? [url] : [];
 }
@@ -830,7 +846,7 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
   } else {
     lrt.animClock = f.t * speed;
   }
-  const frame = layer.source === 'sequence'
+  const frame = layer.source === 'sequence' || layer.source === 'svg'
     ? sequenceFrame(layer, lrt, lrt.animClock)
     : spriteFrame(entry, layer, lrt.animClock);
 
@@ -845,7 +861,8 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const hint = layer.source?.startsWith('track') ? 'No Game Sprite set for this track'
-      : layer.source === 'sequence' ? 'Choose an image sequence folder' : 'Select Image Sprite';
+      : layer.source === 'sequence' ? 'Choose an image sequence folder'
+        : layer.source === 'svg' ? 'No vector art in this layer' : 'Select Image Sprite';
     ctx.fillText(hint, 0, 0, W * 0.95);
     return;
   }

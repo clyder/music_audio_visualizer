@@ -6,7 +6,7 @@
 // One table (FIELDS) drives both, so the reference Claude sees is exactly what is accepted.
 
 import { state, makeLayer, LAYER_TYPES, SUPERSCOPE_PRESETS } from './state.js';
-import { PIXEL_SPRITE_DEFS } from './sprites.js';
+import { PIXEL_SPRITE_DEFS, PIXEL_ART_LIMITS, normalizeSvg } from './sprites.js';
 import { CURVE_FREQS, CURVE_MAX_GAIN, CURVE_PRESETS } from './analysis.js';
 import { compileScopeFormula } from './scene.js';
 import { setStatus } from './dom.js';
@@ -108,13 +108,16 @@ const TYPE_FIELDS = {
     colorB: { kind: 'color', doc: 'afterglow color' }
   },
   sprite: {
-    _doc: 'built-in pixel-art sprite.',
-    spriteKey: { kind: 'enum', values: Object.keys(PIXEL_SPRITE_DEFS), doc: 'which sprite' },
-    pixelCrisp: { kind: 'bool', doc: 'sharp pixels' }
+    _doc: 'pixel-art sprite: a built-in one (spriteKey) or your own pixel art (pixelArt). Great for original characters, ships, items or emblems inspired by the game.',
+    spriteKey: { kind: 'enum', values: Object.keys(PIXEL_SPRITE_DEFS), doc: 'built-in sprite, used when there is no pixelArt' },
+    pixelArt: { kind: 'pixelart', doc: `your own pixel art: { "palette": { "K": "#1b1b2a", "R": "#e04848", … }, "frames": [ [ "..KK..", ".KRRK.", … ], … ], "fps": 6 }. One character = one pixel; "." is transparent. Up to ${PIXEL_ART_LIMITS.maxSize}×${PIXEL_ART_LIMITS.maxSize} pixels and ${PIXEL_ART_LIMITS.maxFrames} frames (same size each); several frames animate at fps. 16×16 to 32×32 with 4–12 colors looks most authentic.` },
+    animSpeed: { kind: 'number', min: 0, max: 4, doc: 'pixel art animation speed multiplier' },
+    pixelCrisp: { kind: 'bool', doc: 'sharp pixels (keep true for pixel art)' }
   },
   'image-sprite': {
     _doc: 'image from media/sprites (PNG, GIF, WebP, SVG; animated GIFs play), a numbered image sequence, or the current track\'s Game Sprite.',
-    source: { kind: 'enum', values: ['file', 'sequence', 'track1', 'track2'], doc: 'file = imageUrl, track1/track2 = the song\'s Game Sprite slots (safest choice, works for every song)' },
+    source: { kind: 'enum', values: ['file', 'sequence', 'track1', 'track2', 'svg'], doc: 'file = imageUrl, track1/track2 = the song\'s Game Sprite slots, svg = your own vector art in svgFrames' },
+    svgFrames: { kind: 'svgframes', doc: `your own vector art (use with source "svg"): an array of complete SVG documents ("<svg viewBox=…>…</svg>"), one per animation frame (max 16, each under 40,000 characters), played at sheetFps. Use plain shapes, paths and gradients; no scripts, external images or fonts.` },
     imageUrl: { kind: 'url', doc: 'one of the sprite URLs listed below' },
     animMode: { kind: 'enum', values: ['steady', 'music'], doc: 'animation speed steady or driven by the music' },
     animSpeed: { kind: 'number', min: 0, max: 4, doc: 'animation speed' },
@@ -162,6 +165,8 @@ function describeField(name, spec) {
   else if (spec.kind === 'color') range = '"#rrggbb"';
   else if (spec.kind === 'bool') range = 'true | false';
   else if (spec.kind === 'curve') range = `array of ${CURVE_FREQS.length} numbers`;
+  else if (spec.kind === 'pixelart') range = 'object';
+  else if (spec.kind === 'svgframes') range = 'array of strings';
   else range = 'string';
   return `  - ${name}: ${range} — ${spec.doc}`;
 }
@@ -210,6 +215,7 @@ HOW TO ANSWER:
 - Colors are "#rrggbb".
 - Optionally add "credits": { "trackName", "game", "composer", "systemYear" } if you know them for this song (only facts you are sure of).
 - Optionally change "settings.export" (res, fps, format, quality, aa) and "settings.crtScanlines".
+- You can draw your own sprites: pixel art ("sprite" layer with "pixelArt") or vector art ("image-sprite" layer with "source": "svg" and "svgFrames"). Make them ORIGINAL designs inspired by the game's world and mood, not copies of the game's actual sprites or logos.
 
 REFERENCE:
 ${referenceText()}
@@ -317,6 +323,23 @@ function checkValue(spec, value, layer) {
       const changed = gains.some((g, k) => g !== Number(value[k]));
       return { value: gains, note: changed ? `values limited to 0..${CURVE_MAX_GAIN}` : null };
     }
+    case 'pixelart':
+      return checkPixelArt(value);
+    case 'svgframes': {
+      const list = (Array.isArray(value) ? value : [value]).slice(0, PIXEL_ART_LIMITS.maxFrames);
+      const frames = [];
+      const notes = [];
+      list.forEach((svg, k) => {
+        const res = normalizeSvg(svg);
+        if (res.error) notes.push(`frame ${k + 1} ${res.error}`);
+        else {
+          frames.push(res.svg);
+          if (res.notes.length) notes.push(`frame ${k + 1}: ${res.notes.join(', ')}`);
+        }
+      });
+      if (frames.length === 0) return { drop: true, note: notes.join('; ') || 'no SVG frames' };
+      return { value: frames, note: notes.length ? notes.join('; ') : null, info: `${frames.length} SVG frame${frames.length > 1 ? 's' : ''}` };
+    }
     case 'url': {
       const url = String(value);
       if (!url || state.media.sprites.some((s) => s.url === url)) return { value: url };
@@ -329,12 +352,53 @@ function checkValue(spec, value, layer) {
   }
 }
 
+/** Validate pixel art: palette colors, frame rows, size and frame limits. */
+function checkPixelArt(value) {
+  if (!value || typeof value !== 'object') return { drop: true, note: 'pixelArt must be an object' };
+  const notes = [];
+  const palette = {};
+  for (const [ch, color] of Object.entries(value.palette || {})) {
+    if ([...ch].length !== 1 || ch === '.' || ch === ' ') {
+      notes.push(`palette key "${ch}" must be one character other than "." — ignored`);
+      continue;
+    }
+    const c = normalizeColor(color);
+    if (c) palette[ch] = c; else notes.push(`palette "${ch}": "${color}" is not a color`);
+  }
+  if (Object.keys(palette).length === 0) return { drop: true, note: 'pixelArt has no usable palette colors' };
+
+  let frames = Array.isArray(value.frames) ? value.frames : Array.isArray(value.grid) ? [value.grid] : [];
+  if (frames.length && typeof frames[0] === 'string') frames = [frames]; // a single frame given directly
+  frames = frames.filter((rows) => Array.isArray(rows) && rows.length && rows.every((r) => typeof r === 'string'));
+  if (frames.length === 0) return { drop: true, note: 'pixelArt has no frames (arrays of row strings)' };
+  const max = PIXEL_ART_LIMITS.maxSize;
+  if (frames.length > PIXEL_ART_LIMITS.maxFrames) {
+    notes.push(`kept the first ${PIXEL_ART_LIMITS.maxFrames} of ${frames.length} frames`);
+    frames = frames.slice(0, PIXEL_ART_LIMITS.maxFrames);
+  }
+  const tooBig = frames.some((rows) => rows.length > max || rows.some((r) => [...r].length > max));
+  if (tooBig) notes.push(`cropped to ${max}×${max} pixels`);
+  frames = frames.map((rows) => rows.slice(0, max).map((r) => [...r].slice(0, max).join('')));
+  const unknown = new Set();
+  for (const rows of frames) for (const r of rows) for (const ch of r) if (ch !== '.' && ch !== ' ' && !palette[ch]) unknown.add(ch);
+  if (unknown.size) notes.push(`characters ${[...unknown].map((c) => `"${c}"`).join(' ')} are not in the palette — drawn transparent`);
+  const fps = Math.min(30, Math.max(0.5, Number(value.fps) || 6));
+  const w = Math.max(...frames.flatMap((rows) => rows.map((r) => [...r].length)));
+  const h = Math.max(...frames.map((rows) => rows.length));
+  return {
+    value: { palette, frames, fps },
+    note: notes.length ? notes.join('; ') : null,
+    info: `pixel art ${w}×${h}, ${frames.length} frame${frames.length > 1 ? 's' : ''}, ${Object.keys(palette).length} colors`
+  };
+}
+
 /**
  * Turn a parsed reply into a clean layout. Returns { layout, credits, report } where report
  * lists every fix, so nothing is changed silently.
  */
 export function sanitizeLayout(raw) {
   const report = [];
+  const info = [];
   const data = Array.isArray(raw) ? { layers: raw } : raw;
   if (!data || typeof data !== 'object') throw new Error('The JSON is not a layout object.');
   const inLayers = Array.isArray(data.layers) ? data.layers : null;
@@ -372,10 +436,14 @@ export function sanitizeLayout(raw) {
       } else {
         clean[key] = res.value;
         if (res.note) report.push(`• ${label}: ${key} ${res.note}`);
+        if (res.info) info.push(`✓ ${label}: ${res.info}`);
       }
     }
     if (Array.isArray(clean.curve) && !src.band) clean.band = 'custom';
     if ((clean.fx || clean.fy) && !src.preset) clean.preset = 'custom';
+    if (type === 'image-sprite' && clean.source === 'svg' && !clean.svgFrames) report.push(`• ${label}: source "svg" but no usable svgFrames — nothing to show`);
+    if (type === 'image-sprite' && clean.svgFrames && !clean.source) clean.source = 'svg';
+    if (type === 'sprite' && clean.pixelArt && clean.pixelCrisp === undefined) clean.pixelCrisp = true;
     layers.push(clean);
   });
   if (layers.length === 0) throw new Error('None of the layers could be used.');
@@ -402,7 +470,7 @@ export function sanitizeLayout(raw) {
     if (Object.keys(credits).length === 0) credits = null;
   }
 
-  return { layout: { layers, settings, channelCredit: data.channelCredit }, credits, report };
+  return { layout: { layers, settings, channelCredit: data.channelCredit }, credits, report, info };
 }
 
 // ---------------------------------------------------------------------------
@@ -452,7 +520,7 @@ function applyImport() {
   applyLayout(result.layout);
   if (result.credits) applyCredits(result.credits);
 
-  const summary = [`✓ Applied ${result.layout.layers.length} layers${result.credits ? ' and the song credits' : ''}${result.layout.settings.export ? ' and export settings' : ''}.`];
+  const summary = [`✓ Applied ${result.layout.layers.length} layers${result.credits ? ' and the song credits' : ''}${result.layout.settings.export ? ' and export settings' : ''}.`, ...result.info];
   if (result.report.length === 0) summary.push('✓ Every value was valid.');
   else summary.push(`${result.report.length} value(s) fixed or ignored:`, ...result.report);
   showReport(summary, true);

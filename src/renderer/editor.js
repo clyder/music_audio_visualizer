@@ -1,7 +1,7 @@
 // Layer editor: layer stack list, inspector panel, and drag/resize overlay on the stage.
 
 import { state, makeLayer, newLayerId, getSelectedLayer, SUPERSCOPE_PRESETS } from './state.js';
-import { PIXEL_SPRITE_DEFS } from './sprites.js';
+import { PIXEL_SPRITE_DEFS, pixelArtFrames, normalizeSvg } from './sprites.js';
 import { compileScopeFormula } from './scene.js';
 import { el, setStatus, escapeHtml, emit } from './dom.js';
 import { loadTrack } from './audio-engine.js';
@@ -289,6 +289,75 @@ function addNote(container, text) {
   container.appendChild(wrap);
 }
 
+/** File-name friendly version of a layer name. */
+function fileSlug(text) {
+  return String(text || 'sprite')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\(sequence\)/i, '')
+    .trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'sprite';
+}
+
+/**
+ * Write a layer's custom art (pixel art or SVG frames) into media/sprites as normal image
+ * files: one frame → name.png / name.svg, several → name_01, name_02 … (an image sequence).
+ * Pixel art is saved 8× larger with hard pixels so it stays sharp anywhere.
+ */
+async function saveCustomArt(layer) {
+  if (!window.studioAPI?.importSprite) {
+    setStatus('Saving sprites needs the Electron app.', 'err');
+    return;
+  }
+  const base = fileSlug(layer.name);
+  const files = [];
+  if (layer.type === 'sprite' && layer.pixelArt) {
+    const art = pixelArtFrames(layer.pixelArt);
+    for (const frame of art.frames) {
+      const big = document.createElement('canvas');
+      big.width = frame.width * 8;
+      big.height = frame.height * 8;
+      const g = big.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(frame, 0, 0, big.width, big.height);
+      const blob = await new Promise((resolve) => big.toBlob(resolve, 'image/png'));
+      files.push({ ext: 'png', data: await blob.arrayBuffer() });
+    }
+  } else if (Array.isArray(layer.svgFrames)) {
+    for (const raw of layer.svgFrames) {
+      const { svg, error } = normalizeSvg(raw);
+      if (!error) files.push({ ext: 'svg', data: new TextEncoder().encode(svg) });
+    }
+  }
+  if (files.length === 0) return;
+
+  const saved = [];
+  for (let i = 0; i < files.length; i++) {
+    const name = files.length === 1 ? `${base}.${files[i].ext}` : `${base}_${String(i + 1).padStart(2, '0')}.${files[i].ext}`;
+    const res = await window.studioAPI.importSprite(name, files[i].data);
+    saved.push(res.name);
+  }
+  setStatus(files.length === 1
+    ? `Saved ${saved[0]} to media/sprites — usable as an image sprite or a song's Game Sprite.`
+    : `Saved ${saved.length} frames (${saved[0]} …) to media/sprites — use them as an image sequence.`);
+}
+
+function addCustomArtButtons(container, layer, onRemove) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field full layout-row';
+  const save = document.createElement('button');
+  save.textContent = '💾 Save to sprites folder';
+  save.title = 'Write this art into media/sprites as image files';
+  save.onclick = () => saveCustomArt(layer).catch((err) => setStatus(`Could not save: ${err.message}`, 'err'));
+  wrap.appendChild(save);
+  if (onRemove) {
+    const remove = document.createElement('button');
+    remove.textContent = '✕ Remove custom art';
+    remove.title = 'Go back to the built-in sprite';
+    remove.onclick = onRemove;
+    wrap.appendChild(remove);
+  }
+  container.appendChild(wrap);
+}
+
 /** "diamond_tone_00012.png" → "diamond_tone_" (null if the name has no frame number). */
 function framePrefix(name) {
   const m = /^(.*?)(\d+)\.[^.]+$/.exec(name);
@@ -506,22 +575,36 @@ export function renderInspector() {
     addField(container, 'Color A', makeColor(layer.colorA, (v) => { layer.colorA = v; }));
     addField(container, 'Color B', makeColor(layer.colorB, (v) => { layer.colorB = v; }));
   } else if (layer.type === 'sprite') {
+    const art = layer.pixelArt ? pixelArtFrames(layer.pixelArt) : null;
+    if (art) {
+      addNote(container, `Custom pixel art: ${art.width}×${art.height} pixels, ${art.frames.length} frame${art.frames.length > 1 ? 's' : ''} at ${art.fps} fps.`);
+      if (art.frames.length > 1) {
+        addField(container, 'Anim Speed', makeRange(0, 4, 0.05, layer.animSpeed ?? 1, (v) => { layer.animSpeed = v; }), true);
+      }
+      addCustomArtButtons(container, layer, () => {
+        layer.pixelArt = null;
+        renderInspector();
+      });
+    }
     const opts = Object.entries(PIXEL_SPRITE_DEFS).map(([k, s]) => [k, s.label]);
-    addField(container, 'Pixel Sprite', makeSelect(opts, layer.spriteKey, (v) => {
+    addField(container, art ? 'Built-in Sprite (replaces custom art)' : 'Pixel Sprite', makeSelect(opts, layer.spriteKey, (v) => {
       layer.spriteKey = v;
+      layer.pixelArt = null;
       layer.name = PIXEL_SPRITE_DEFS[v].label;
       renderLayerList();
       renderStageOverlay();
+      renderInspector();
     }), true);
   } else if (layer.type === 'image-sprite') {
     addField(container, 'Image Source', makeSelect([
       ['file', 'Single image / GIF / sprite sheet'],
       ['sequence', 'Image sequence (folder of frames)'],
       ['track1', "Track's Game Sprite 1"],
-      ['track2', "Track's Game Sprite 2"]
+      ['track2', "Track's Game Sprite 2"],
+      ['svg', 'Vector art in the layout (SVG)']
     ], layer.source || 'file', (v) => { layer.source = v; renderInspector(); }), true);
 
-    const isSequence = layer.source === 'sequence';
+    const isSequence = layer.source === 'sequence' || layer.source === 'svg';
     if (!layer.source || layer.source === 'file') {
       const opts = [['', '— Choose from ./media/sprites —'], ...spriteOptions()];
       if (layer.imageUrl && !state.media.sprites.some((s) => s.url === layer.imageUrl)) {
@@ -537,6 +620,12 @@ export function renderInspector() {
           renderStageOverlay();
         }
       }), true);
+    } else if (layer.source === 'svg') {
+      const count = Array.isArray(layer.svgFrames) ? layer.svgFrames.length : 0;
+      addNote(container, count
+        ? `Vector art stored in this layout: ${count} frame${count > 1 ? 's' : ''}.`
+        : 'No vector art yet. Ask Claude for "svgFrames" (Copy for Claude → Import from Claude).');
+      if (count) addCustomArtButtons(container, layer, null);
     } else if (isSequence) {
       const folders = sequenceFolders();
       const opts = [['', folders.length ? '— Choose a sequence from ./media/sprites —' : '— No numbered frames found yet —'],

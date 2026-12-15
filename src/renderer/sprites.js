@@ -262,3 +262,109 @@ export function waitForImages(urls, timeoutMs = 15000) {
   const timeout = new Promise((resolve) => setTimeout(resolve, timeoutMs));
   return Promise.race([Promise.all(pending), timeout]);
 }
+
+// ---------------------------------------------------------------------------
+// Custom sprites stored inside a layout (e.g. drawn by Claude)
+// ---------------------------------------------------------------------------
+export const PIXEL_ART_LIMITS = { maxSize: 64, maxFrames: 16 };
+
+const pixelArtCache = new Map();
+
+/**
+ * Pixel art as text: { palette: { "R": "#ff2b4a", … }, frames: [ ["..RR..", …], … ], fps }.
+ * Each character is one pixel; "." or " " (or any character missing from the palette) is
+ * transparent. All frames are padded to the same size. Returns { frames: canvas[], fps }.
+ */
+export function pixelArtFrames(art) {
+  if (!art || !Array.isArray(art.frames) || art.frames.length === 0) return null;
+  const key = JSON.stringify(art);
+  if (pixelArtCache.has(key)) return pixelArtCache.get(key);
+
+  const frames = art.frames.slice(0, PIXEL_ART_LIMITS.maxFrames).filter(Array.isArray);
+  if (frames.length === 0) return null;
+  const h = Math.min(PIXEL_ART_LIMITS.maxSize, Math.max(...frames.map((rows) => rows.length)));
+  const w = Math.min(PIXEL_ART_LIMITS.maxSize, Math.max(...frames.flatMap((rows) => rows.map((r) => String(r).length))));
+  const palette = art.palette || {};
+  const canvases = frames.map((rows) => {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, w);
+    c.height = Math.max(1, h);
+    const g = c.getContext('2d');
+    for (let y = 0; y < Math.min(h, rows.length); y++) {
+      const row = String(rows[y]);
+      for (let x = 0; x < Math.min(w, row.length); x++) {
+        const color = palette[row[x]];
+        if (row[x] === '.' || row[x] === ' ' || !color) continue;
+        g.fillStyle = color;
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+    return c;
+  });
+  const entry = { frames: canvases, fps: Math.min(30, Math.max(0.5, Number(art.fps) || 6)), width: w, height: h };
+  if (pixelArtCache.size > 64) pixelArtCache.clear();
+  pixelArtCache.set(key, entry);
+  return entry;
+}
+
+export const SVG_MAX_CHARS = 40000;
+
+/**
+ * Make an SVG string safe and drawable as an image: keep only the <svg> element, remove
+ * scripts, event handlers and external references, and add the xmlns and width/height that
+ * browsers need to draw an SVG from a data: URL. Returns { svg, notes } or { error }.
+ */
+export function normalizeSvg(input) {
+  const notes = [];
+  let svg = String(input || '');
+  const start = svg.search(/<svg[\s>]/i);
+  const end = svg.toLowerCase().lastIndexOf('</svg>');
+  if (start < 0 || end < start) return { error: 'not an <svg> … </svg> document' };
+  svg = svg.slice(start, end + 6);
+  if (svg.length > SVG_MAX_CHARS) return { error: `too large (${svg.length} characters, max ${SVG_MAX_CHARS})` };
+
+  const before = svg;
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    .replace(/\s(?:xlink:)?href\s*=\s*("|')(?!#)[^"']*\1/gi, '');
+  if (svg !== before) notes.push('removed scripts / links');
+
+  const open = /^<svg\b[^>]*>/i.exec(svg)[0];
+  let tag = open;
+  if (!/\sxmlns\s*=/.test(tag)) tag = tag.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const hasW = /\swidth\s*=/.test(tag);
+  const hasH = /\sheight\s*=/.test(tag);
+  if (!hasW || !hasH) {
+    const vb = /viewBox\s*=\s*("|')\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(tag);
+    let w = 512;
+    let h = 512;
+    if (vb) {
+      const vw = Number(vb[2]);
+      const vh = Number(vb[3]);
+      if (vw > 0 && vh > 0) {
+        const k = 512 / Math.max(vw, vh);
+        w = Math.round(vw * k);
+        h = Math.round(vh * k);
+      }
+    }
+    tag = tag.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '').replace(/^<svg/i, `<svg width="${w}" height="${h}"`);
+  }
+  if (tag !== open) svg = tag + svg.slice(open.length);
+  return { svg, notes };
+}
+
+const svgUrlCache = new Map();
+
+/** An SVG document string as a data: URL usable as an image (cached). */
+export function svgDataUrl(input) {
+  let url = svgUrlCache.get(input);
+  if (!url) {
+    const { svg, error } = normalizeSvg(input);
+    url = error ? '' : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    if (svgUrlCache.size > 256) svgUrlCache.clear();
+    svgUrlCache.set(input, url);
+  }
+  return url;
+}

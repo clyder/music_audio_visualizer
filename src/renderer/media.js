@@ -1,7 +1,7 @@
 // Media folder panel: tracks (grouped by sub-folder), sprites and exported videos.
 
 import { state, makeLayer } from './state.js';
-import { el, setStatus, escapeHtml, on, emit, prettifyFilename } from './dom.js';
+import { el, escapeHtml, on, emit, prettifyFilename } from './dom.js';
 import { loadTrack } from './audio-engine.js';
 import { addLayer, renderInspector, refreshSequenceLayers } from './editor.js';
 
@@ -122,7 +122,6 @@ export async function refreshMedia() {
 export function initMedia() {
   window.studioAPI?.onMediaChanged?.((data) => {
     applyMediaPayload(data);
-    if (!state.isExporting) setStatus('Media folder updated');
   });
   el.btnRefreshMedia.addEventListener('click', refreshMedia);
   el.trackFilterInput.addEventListener('input', renderTracks);
