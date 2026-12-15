@@ -6,6 +6,7 @@
 
 import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgDataUrl } from './sprites.js';
 import { curveEnergyRaw, smoothEnergy, layerCurve } from './analysis.js';
+import { previewVideoFrame } from './video.js';
 
 /** Reference resolution all pixel sizes are designed for. */
 const BASE_W = 1280;
@@ -875,6 +876,107 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
   ctx.imageSmoothingEnabled = prevSmooth;
 }
 
+/** Which clip a video layer plays: its own file, or the current song's Game Video. */
+export function videoUrlFor(layer, metadata) {
+  return layer.source === 'track' ? (metadata?.video1 || '') : (layer.videoUrl || '');
+}
+
+/**
+ * Gameplay video. In the live preview it draws a <video> element kept in sync with the song;
+ * in export the exporter decodes the exact clip frame and passes it in frame.videoFrames.
+ */
+function renderVideo(ctx, rc, layer, W, H, f) {
+  let src = null;
+  let sw = 0;
+  let sh = 0;
+  if (f.isExport) {
+    src = f.videoFrames?.get(layer.id) || null;
+    if (src) { sw = src.width; sh = src.height; }
+  } else {
+    const v = previewVideoFrame(videoUrlFor(layer, f.metadata), layer, f.t);
+    if (v) { src = v; sw = v.videoWidth; sh = v.videoHeight; }
+  }
+
+  if (!src || !sw || !sh) {
+    if (f.isExport) return;
+    ctx.strokeStyle = 'rgba(56, 242, 255, 0.6)';
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(-W / 2, -H / 2, W, H);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#38f2ff';
+    ctx.font = `600 ${Math.max(12, Math.round(H * 0.08))}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const url = videoUrlFor(layer, f.metadata);
+    ctx.fillText(!url ? (layer.source === 'track' ? 'No Game Video for this song' : 'Choose a video') : 'Loading video…', 0, 0, W * 0.95);
+    return;
+  }
+
+  // Fit the clip into the layer box
+  const fit = layer.fit || 'cover';
+  let sx = 0;
+  let sy = 0;
+  let cw = sw;
+  let ch = sh;
+  let dx = -W / 2;
+  let dy = -H / 2;
+  let dw = W;
+  let dh = H;
+  if (fit === 'cover') {
+    const k = Math.max(W / sw, H / sh);
+    cw = W / k;
+    ch = H / k;
+    sx = (sw - cw) / 2;
+    sy = (sh - ch) / 2;
+  } else if (fit === 'contain') {
+    const k = Math.min(W / sw, H / sh);
+    dw = sw * k;
+    dh = sh * k;
+    dx = -dw / 2;
+    dy = -dh / 2;
+  }
+
+  ctx.save();
+  const radius = Math.max(0, Number(layer.cornerRadius) || 0) * rc.scale;
+  if (radius > 0) {
+    ctx.beginPath();
+    ctx.roundRect(dx, dy, dw, dh, radius);
+    ctx.clip();
+  }
+  ctx.imageSmoothingEnabled = !layer.pixelCrisp;
+  const filters = [];
+  const blur = Math.max(0, Number(layer.blur) || 0);
+  if (blur > 0) filters.push(`blur(${(blur * rc.scale).toFixed(2)}px)`);
+  const darken = Math.max(0, Math.min(1, Number(layer.darken) || 0));
+  if (darken > 0) filters.push(`brightness(${(1 - darken).toFixed(3)})`);
+  const sat = Number(layer.saturation ?? 1);
+  if (Number.isFinite(sat) && sat !== 1) filters.push(`saturate(${Math.max(0, sat).toFixed(3)})`);
+  if (filters.length) ctx.filter = filters.join(' ');
+  ctx.drawImage(src, sx, sy, cw, ch, dx, dy, dw, dh);
+  ctx.filter = 'none';
+
+  // Colour tint: keeps the clip's brightness, takes the hue of the tint colour
+  const tint = Math.max(0, Math.min(1, Number(layer.tintAmount) || 0));
+  if (tint > 0) {
+    ctx.globalAlpha *= tint;
+    ctx.globalCompositeOperation = 'color';
+    ctx.fillStyle = layer.tintColor || '#38f2ff';
+    ctx.fillRect(dx, dy, dw, dh);
+  }
+  ctx.restore();
+
+  const frameWidth = Math.max(0, Number(layer.frameWidth) || 0) * rc.scale;
+  if (frameWidth > 0) {
+    ctx.save();
+    ctx.strokeStyle = layer.frameColor || '#38f2ff';
+    ctx.lineWidth = frameWidth;
+    ctx.beginPath();
+    ctx.roundRect(dx, dy, dw, dh, radius);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function renderTrackTitle(ctx, rc, layer, W, H, f) {
   const s = rc.scale;
   const align = layer.align || 'left';
@@ -1007,6 +1109,7 @@ const RENDERERS = {
   backdrop: renderBackdrop,
   starfield: renderStarfield,
   smoke: renderSmoke,
+  video: renderVideo,
   superscope: renderSuperscope,
   spectrum: renderSpectrum,
   oscilloscope: renderOscilloscope,
@@ -1084,7 +1187,7 @@ export function renderScene(ctx, runtime, scene, frame) {
     if (useGlow) {
       compositeWithGlow(ctx, runtime, {
         glowPx,
-        color: layer.colorA || layer.accent || '#38f2ff',
+        color: layer.colorA || layer.accent || layer.frameColor || '#38f2ff',
         opacity,
         blend
       });

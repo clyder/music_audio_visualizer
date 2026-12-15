@@ -1,7 +1,7 @@
-const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, shell, dialog, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { pathToFileURL } = require('url');
+const { Readable } = require('stream');
 
 /**
  * Where tracks, sprites, layouts and exports live:
@@ -27,6 +27,7 @@ const MEDIA_DIR = resolveMediaDir();
 const TRACKS_DIR = path.join(MEDIA_DIR, 'tracks');
 const SPRITES_DIR = path.join(MEDIA_DIR, 'sprites');
 const EXPORTS_DIR = path.join(MEDIA_DIR, 'exports');
+const VIDEOS_DIR = path.join(MEDIA_DIR, 'videos');
 const LAYOUTS_DIR = path.join(MEDIA_DIR, 'layouts');
 const TRACK_INFO_FILE = path.join(MEDIA_DIR, 'track-info.json');
 const QUEUE_FILE = path.join(MEDIA_DIR, 'render-queue.json');
@@ -34,6 +35,8 @@ const QUEUE_FILE = path.join(MEDIA_DIR, 'render-queue.json');
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.opus']);
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
 const VIDEO_EXTENSIONS = new Set(['.webm', '.mp4', '.mkv', '.mov']);
+/** Gameplay clips the Video layer can play (formats Chromium decodes) */
+const CLIP_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v']);
 
 // Must be called before app.whenReady() so media:// supports fetch, Range streaming, and CORS-safe canvas/audio
 protocol.registerSchemesAsPrivileged([
@@ -50,7 +53,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function ensureMediaDirectories() {
-  for (const dir of [MEDIA_DIR, TRACKS_DIR, SPRITES_DIR, EXPORTS_DIR, LAYOUTS_DIR]) {
+  for (const dir of [MEDIA_DIR, TRACKS_DIR, SPRITES_DIR, EXPORTS_DIR, LAYOUTS_DIR, VIDEOS_DIR]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
@@ -111,6 +114,7 @@ function listAllMedia() {
     mediaDir: MEDIA_DIR,
     tracks: scanTree(TRACKS_DIR, AUDIO_EXTENSIONS, 'tracks'),
     sprites: scanTree(SPRITES_DIR, IMAGE_EXTENSIONS, 'sprites'),
+    videos: scanTree(VIDEOS_DIR, CLIP_EXTENSIONS, 'videos'),
     exports: scanTree(EXPORTS_DIR, VIDEO_EXTENSIONS, 'exports').sort((a, b) => b.mtimeMs - a.mtimeMs)
   };
 }
@@ -139,6 +143,53 @@ function toBuffer(data) {
   throw new Error('Invalid binary payload');
 }
 
+const CONTENT_TYPES = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.opus': 'audio/ogg',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.json': 'application/json'
+};
+
+/**
+ * Serve a file with HTTP range support (206 Partial Content), so audio/video can seek and
+ * the exporter can read clips at any position without loading whole files.
+ */
+function serveFile(filePath, request) {
+  const size = fs.statSync(filePath).size;
+  const headers = new Headers({
+    'Content-Type': CONTENT_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+    'Cross-Origin-Resource-Policy': 'cross-origin'
+  });
+
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+  let startByte = 0;
+  let endByte = size - 1;
+  let status = 200;
+  if (range && (range[1] !== '' || range[2] !== '')) {
+    if (range[1] === '') {
+      // "bytes=-N": the last N bytes
+      startByte = Math.max(0, size - Number(range[2]));
+    } else {
+      startByte = Number(range[1]);
+      if (range[2] !== '') endByte = Math.min(size - 1, Number(range[2]));
+    }
+    if (startByte >= size || startByte > endByte) {
+      headers.set('Content-Range', `bytes */${size}`);
+      return new Response(null, { status: 416, headers });
+    }
+    status = 206;
+    headers.set('Content-Range', `bytes ${startByte}-${endByte}/${size}`);
+  }
+  headers.set('Content-Length', String(endByte - startByte + 1));
+  if (request.method === 'HEAD' || size === 0) return new Response(null, { status, headers });
+  const stream = Readable.toWeb(fs.createReadStream(filePath, { start: startByte, end: endByte }));
+  return new Response(stream, { status, headers });
+}
+
 function registerMediaProtocol() {
   protocol.handle('media', async (request) => {
     try {
@@ -148,10 +199,7 @@ function registerMediaProtocol() {
         const id = reqUrl.pathname.replace(/^\/+/, '').split('/')[0];
         const extPath = externalFiles.get(id);
         if (!extPath || !fs.existsSync(extPath)) return new Response('Not found', { status: 404 });
-        const extResponse = await net.fetch(pathToFileURL(extPath).toString(), { headers: request.headers });
-        const extHeaders = new Headers(extResponse.headers);
-        extHeaders.set('Access-Control-Allow-Origin', '*');
-        return new Response(extResponse.body, { status: extResponse.status, statusText: extResponse.statusText, headers: extHeaders });
+        return serveFile(extPath, request);
       }
       if (reqUrl.hostname !== 'local') {
         return new Response('Invalid media host', { status: 400 });
@@ -170,19 +218,7 @@ function registerMediaProtocol() {
       if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
         return new Response('Not found', { status: 404 });
       }
-
-      const fileResponse = await net.fetch(pathToFileURL(targetPath).toString(), {
-        headers: request.headers
-      });
-
-      const headers = new Headers(fileResponse.headers);
-      headers.set('Access-Control-Allow-Origin', '*');
-      headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-      return new Response(fileResponse.body, {
-        status: fileResponse.status,
-        statusText: fileResponse.statusText,
-        headers
-      });
+      return serveFile(targetPath, request);
     } catch (err) {
       return new Response(`Media error: ${err.message}`, { status: 500 });
     }
@@ -198,7 +234,7 @@ let lastMediaSignature = '';
 const activeExportPaths = new Set();
 
 function mediaSignature(payload) {
-  return JSON.stringify([payload.tracks, payload.sprites, payload.exports]
+  return JSON.stringify([payload.tracks, payload.sprites, payload.videos, payload.exports]
     .map((list) => list.map((f) => `${f.relPath}|${f.size}|${f.mtimeMs}`)));
 }
 
@@ -373,6 +409,27 @@ ipcMain.handle('power:keepAwake', async (_event, on) => {
     sleepBlockerId = null;
   }
   return sleepBlockerId !== null;
+});
+
+ipcMain.handle('dialog:pickVideo', async (event) => {
+  ensureMediaDirectories();
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Add gameplay video',
+    defaultPath: VIDEOS_DIR,
+    properties: ['openFile'],
+    filters: [{ name: 'Video', extensions: [...CLIP_EXTENSIONS].map((e) => e.slice(1)) }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const fullPath = result.filePaths[0];
+  // Clips are copied into ./media/videos so layouts and the render queue can always find them
+  let targetPath = fullPath;
+  if (!isInsideMedia(fullPath)) {
+    targetPath = uniquePath(VIDEOS_DIR, sanitizeFilename(path.basename(fullPath), 'clip.mp4'));
+    await fs.promises.copyFile(fullPath, targetPath);
+  }
+  const relPath = path.relative(MEDIA_DIR, targetPath).split(path.sep).join('/');
+  return { name: path.basename(targetPath), relPath, url: toMediaUrl(relPath) };
 });
 
 ipcMain.handle('shell:showItem', async (_event, fullPath) => {

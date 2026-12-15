@@ -128,6 +128,24 @@ const TYPE_FIELDS = {
     pixelCrisp: { kind: 'bool', doc: 'sharp pixels' },
     flipX: { kind: 'bool', doc: 'mirror horizontally' }
   },
+  video: {
+    _doc: 'gameplay video clip (from media/videos), looped and synced to the song. Good as a full-screen background (darken/blur it so the visuals stay readable) or as a framed "TV" window.',
+    source: { kind: 'enum', values: ['track', 'file'], doc: 'track = the song\'s Game Video (works for every song), file = videoUrl' },
+    videoUrl: { kind: 'videourl', doc: 'one of the video URLs listed below (with source "file")' },
+    fit: { kind: 'enum', values: ['cover', 'contain', 'stretch'], doc: 'cover = fill the box (crop), contain = whole frame, stretch' },
+    loop: { kind: 'bool', doc: 'loop the clip for the whole song' },
+    offset: { kind: 'number', min: 0, max: 600, doc: 'start position in the clip, seconds' },
+    speed: { kind: 'number', min: 0.25, max: 4, doc: 'playback speed' },
+    pixelCrisp: { kind: 'bool', doc: 'sharp pixel scaling (good for C64/Amiga footage)' },
+    darken: { kind: 'number', min: 0, max: 0.9, doc: 'darken the clip' },
+    blur: { kind: 'number', min: 0, max: 20, doc: 'blur in pixels at 720p' },
+    saturation: { kind: 'number', min: 0, max: 2, doc: '0 = black and white, 1 = normal' },
+    tintColor: { kind: 'color', doc: 'tint color' },
+    tintAmount: { kind: 'number', min: 0, max: 1, doc: 'how strongly the clip takes the tint color' },
+    frameColor: { kind: 'color', doc: 'border color' },
+    frameWidth: { kind: 'number', min: 0, max: 12, doc: 'border width (0 = none)' },
+    cornerRadius: { kind: 'number', min: 0, max: 40, doc: 'rounded corners' }
+  },
   title: {
     _doc: 'track title banner (text comes from the song credits).',
     prefix: { kind: 'text', doc: 'small text above the title, e.g. "NOW PLAYING //"' },
@@ -190,7 +208,7 @@ function referenceText() {
 // ---------------------------------------------------------------------------
 // Copy for Claude
 // ---------------------------------------------------------------------------
-function buildPrompt() {
+export function buildPrompt() {
   const layout = serializeLayout('Claude design');
   delete layout.savedAt;
   const m = state.metadata;
@@ -198,6 +216,7 @@ function buildPrompt() {
     ? `${m.trackName || state.track.name}${m.game ? ` — game: ${m.game}` : ''}${m.composer ? `, composer: ${m.composer}` : ''}${m.systemYear ? `, ${m.systemYear}` : ''}`
     : '(no song loaded)';
   const sprites = state.media.sprites.slice(0, 60).map((s) => `  - ${s.url}`).join('\n') || '  (none)';
+  const videos = (state.media.videos || []).slice(0, 40).map((v) => `  - ${v.url}`).join('\n') || '  (none)';
   const presets = Object.entries(SUPERSCOPE_PRESETS).map(([k, p]) => `${k} (${p.label})`).join(', ');
 
   return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). Please design a new visual layout for it.
@@ -224,6 +243,8 @@ Superscope presets: ${presets}
 Pixel sprites: ${Object.keys(PIXEL_SPRITE_DEFS).join(', ')}
 Image sprites available in media/sprites:
 ${sprites}
+Gameplay videos available in media/videos:
+${videos}
 Export settings: res ${SETTINGS_SPEC.res.join('/')}, fps 30/60, format mp4/webm, quality youtube/high/max, aa off/2x/3x.
 
 CURRENT LAYOUT (example of the format):
@@ -235,15 +256,21 @@ ${JSON.stringify(layout, null, 2)}
 
 async function copyForClaude() {
   const text = buildPrompt();
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
+    copied = true;
   } catch {
     const ta = document.createElement('textarea');
     ta.value = text;
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    copied = document.execCommand('copy');
     ta.remove();
+  }
+  if (!copied) {
+    setStatus('Could not copy to the clipboard — click into the app window and try again.', 'err');
+    return;
   }
   setStatus(`Copied a ${Math.round(text.length / 1000)} kB prompt for Claude. Paste it into Claude chat and replace the <<< … >>> line with your idea.`);
 }
@@ -339,6 +366,14 @@ function checkValue(spec, value, layer) {
       });
       if (frames.length === 0) return { drop: true, note: notes.join('; ') || 'no SVG frames' };
       return { value: frames, note: notes.length ? notes.join('; ') : null, info: `${frames.length} SVG frame${frames.length > 1 ? 's' : ''}` };
+    }
+    case 'videourl': {
+      const url = String(value);
+      const videos = state.media.videos || [];
+      if (!url || videos.some((v) => v.url === url)) return { value: url };
+      const byName = videos.find((v) => url.endsWith(encodeURIComponent(v.name)) || url.endsWith(v.name));
+      if (byName) return { value: byName.url, note: `matched ${url} to ${byName.name}` };
+      return { drop: true, note: `${url} is not in media/videos` };
     }
     case 'url': {
       const url = String(value);

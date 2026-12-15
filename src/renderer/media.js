@@ -65,6 +65,31 @@ function renderSprites() {
   }
 }
 
+function renderVideos() {
+  const list = document.getElementById('mediaVideosList');
+  list.innerHTML = '';
+  const videos = state.media.videos || [];
+  if (videos.length === 0) {
+    list.innerHTML = emptyNote('Put gameplay clips (.mp4 / .webm) in ./media/videos — a folder per game (e.g. videos/Turrican 2/) is matched to songs automatically.');
+    return;
+  }
+  for (const v of videos) {
+    const row = document.createElement('div');
+    row.className = 'media-item';
+    const span = document.createElement('span');
+    span.className = 'media-name';
+    span.textContent = v.folder ? `${v.folder}/${v.name}` : v.name;
+    span.title = `${v.relPath} • ${(v.size / (1024 * 1024)).toFixed(1)} MB`;
+    const btn = document.createElement('button');
+    btn.textContent = '+ Add';
+    btn.style.padding = '3px 7px';
+    btn.title = 'Add a Video layer playing this clip';
+    btn.onclick = () => addLayer(makeLayer('video', { name: v.name.replace(/\.[^.]+$/, ''), source: 'file', videoUrl: v.url }));
+    row.append(span, btn);
+    list.appendChild(row);
+  }
+}
+
 function renderExports() {
   el.mediaExportsList.innerHTML = '';
   if (state.media.exports.length === 0) {
@@ -90,6 +115,7 @@ function renderExports() {
 export function renderMediaLists() {
   renderTracks();
   renderSprites();
+  renderVideos();
   renderExports();
 }
 
@@ -97,9 +123,10 @@ function applyMediaPayload(data) {
   state.media = {
     tracks: data.tracks || [],
     sprites: data.sprites || [],
+    videos: data.videos || [],
     exports: data.exports || []
   };
-  el.statusRight.textContent = `${state.media.tracks.length} tracks • ${state.media.sprites.length} sprites • ${state.media.exports.length} exports`;
+  el.statusRight.textContent = `${state.media.tracks.length} tracks • ${state.media.sprites.length} sprites • ${state.media.videos.length} videos • ${state.media.exports.length} exports`;
   renderMediaLists();
   refreshSequenceLayers();
   renderInspector(); // sprite dropdown may have changed
@@ -124,6 +151,10 @@ export function initMedia() {
     applyMediaPayload(data);
   });
   el.btnRefreshMedia.addEventListener('click', refreshMedia);
+  document.getElementById('btnAddVideoFile').addEventListener('click', async () => {
+    const v = await window.studioAPI?.pickVideo?.();
+    if (v) addLayer(makeLayer('video', { name: v.name.replace(/\.[^.]+$/, ''), source: 'file', videoUrl: v.url }));
+  });
   el.trackFilterInput.addEventListener('input', renderTracks);
   on('track-loaded', renderTracks);
   on('track-unloaded', renderTracks);

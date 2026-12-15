@@ -83,6 +83,8 @@ export const el = {
   metaSprite2: $('metaSprite2'),
   btnPickSprite1: $('btnPickSprite1'),
   btnPickSprite2: $('btnPickSprite2'),
+  metaVideo1: $('metaVideo1'),
+  btnPickVideo1: $('btnPickVideo1'),
   youtubeCreditsPreview: $('youtubeCreditsPreview'),
   btnCopyYouTubeCredits: $('btnCopyYouTubeCredits'),
   copyCreditsStatus: $('copyCreditsStatus'),

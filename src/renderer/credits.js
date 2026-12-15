@@ -49,7 +49,7 @@ export function syncMetadataInputs() {
  * and saves them for the loaded song unless { save: false }.
  */
 export function applyCredits(partial, { save = true } = {}) {
-  for (const key of ['trackName', 'game', 'composer', 'systemYear', 'remixer', 'sprite1', 'sprite2']) {
+  for (const key of ['trackName', 'game', 'composer', 'systemYear', 'remixer', 'sprite1', 'sprite2', 'video1']) {
     if (typeof partial?.[key] === 'string') state.metadata[key] = partial[key];
   }
   syncMetadataInputs();
@@ -80,9 +80,19 @@ const normalize = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '')
  * media/sprites/Turbo Outrun/car.gif for "Turbo_Outrun_c64_(Cover).mp3".
  */
 function matchSprites(track, game) {
+  return matchMedia(state.media.sprites, track, game);
+}
+
+/** Gameplay clips in media/videos whose folder or file name matches the song or game. */
+function matchVideos(track, game) {
+  return matchMedia(state.media.videos || [], track, game);
+}
+
+/** Files whose top folder (best) or file name appears in the track / game name. */
+function matchMedia(files, track, game) {
   const haystack = normalize(`${track.name} ${game}`);
   const scored = [];
-  for (const sp of state.media.sprites) {
+  for (const sp of files) {
     const folder = normalize(sp.folder.split('/')[0]);
     const file = normalize(sp.name.replace(/\.[^.]+$/, ''));
     if (folder.length >= 4 && haystack.includes(folder)) scored.push([0, sp]);
@@ -99,7 +109,7 @@ function matchSprites(track, game) {
  */
 export function creditsForTrack(track, channelCredit = state.metadata.remixer) {
   const saved = trackInfo[track.key];
-  const blank = { sprite1: '', sprite2: '' };
+  const blank = { sprite1: '', sprite2: '', video1: '' };
   const meta = saved
     ? { trackName: prettifyFilename(track.name), game: '', composer: '', systemYear: '', remixer: channelCredit, ...blank, ...saved }
     : {
@@ -116,6 +126,7 @@ export function creditsForTrack(track, channelCredit = state.metadata.remixer) {
     meta.sprite1 = a;
     meta.sprite2 = b;
   }
+  if (!meta.video1) meta.video1 = matchVideos(track, meta.game)[0] || '';
   return meta;
 }
 
@@ -133,10 +144,15 @@ function applyTrackCredits(track) {
 }
 
 function renderSpriteSlots() {
-  for (const [select, key] of [[el.metaSprite1, 'sprite1'], [el.metaSprite2, 'sprite2']]) {
+  const videoOptions = (state.media.videos || []).map((v) => [v.url, v.folder ? `${v.folder}/${v.name}` : v.name]);
+  for (const [select, key, choices] of [
+    [el.metaSprite1, 'sprite1', spriteOptions()],
+    [el.metaSprite2, 'sprite2', spriteOptions()],
+    [el.metaVideo1, 'video1', videoOptions]
+  ]) {
     const current = state.metadata[key] || '';
     select.innerHTML = '';
-    const options = [['', '— None —'], ...spriteOptions()];
+    const options = [['', '— None —'], ...choices];
     if (current && !options.some(([url]) => url === current)) options.push([current, '(missing file)']);
     for (const [url, label] of options) {
       const opt = document.createElement('option');
@@ -178,14 +194,15 @@ export async function initCredits() {
 
   for (const [select, btn, key] of [
     [el.metaSprite1, el.btnPickSprite1, 'sprite1'],
-    [el.metaSprite2, el.btnPickSprite2, 'sprite2']
+    [el.metaSprite2, el.btnPickSprite2, 'sprite2'],
+    [el.metaVideo1, el.btnPickVideo1, 'video1']
   ]) {
     select.addEventListener('change', () => {
       state.metadata[key] = select.value;
       scheduleSave();
     });
     btn.addEventListener('click', async () => {
-      const img = await window.studioAPI?.pickSprite?.();
+      const img = key === 'video1' ? await window.studioAPI?.pickVideo?.() : await window.studioAPI?.pickSprite?.();
       if (!img) return;
       state.metadata[key] = img.url;
       renderSpriteSlots();

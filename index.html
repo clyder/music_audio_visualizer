@@ -107,6 +107,7 @@
               <button data-add-layer="oscilloscope">+ Oscilloscope</button>
               <button data-add-layer="sprite">+ Pixel Sprite</button>
               <button data-add-layer="image-sprite">+ Image Sprite</button>
+              <button data-add-layer="video">+ Video</button>
               <button data-add-layer="title">+ Track Title</button>
               <button data-add-layer="credits">+ Song Credits</button>
             </div>
@@ -140,6 +141,14 @@
               <input id="spriteFileInput" type="file" accept="image/*" class="hidden" />
             </div>
             <div id="mediaSpritesList" class="media-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>./media/videos</span>
+              <button id="btnAddVideoFile" class="icon-btn" title="Add a gameplay clip (copied into media/videos)">+ File</button>
+            </div>
+            <div id="mediaVideosList" class="media-list"></div>
           </div>
 
           <div class="card">
@@ -306,6 +315,10 @@
               <div class="field full">
                 <label>Game Sprite 2</label>
                 <div class="layout-row"><select id="metaSprite2"></select><button id="btnPickSprite2" class="icon-btn" title="Pick an image file">📂</button></div>
+              </div>
+              <div class="field full">
+                <label>Game Video (gameplay clip)</label>
+                <div class="layout-row"><select id="metaVideo1"></select><button id="btnPickVideo1" class="icon-btn" title="Pick a video file (copied into media/videos)">📂</button></div>
               </div>
             </div>
             <div id="metaSavedNote" class="meta-note">Load a track to keep credits per track.</div>

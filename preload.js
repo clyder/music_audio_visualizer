@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('studioAPI', {
   importSprite: (filename, data) => ipcRenderer.invoke('media:importSprite', filename, data),
   pickAudio: () => ipcRenderer.invoke('dialog:pickAudio'),
   pickSprite: () => ipcRenderer.invoke('dialog:pickSprite'),
+  pickVideo: () => ipcRenderer.invoke('dialog:pickVideo'),
   externalUrl: (fullPath) => ipcRenderer.invoke('media:externalUrl', fullPath),
   showInFolder: (fullPath) => ipcRenderer.invoke('shell:showItem', fullPath),
   keepAwake: (on) => ipcRenderer.invoke('power:keepAwake', Boolean(on)),

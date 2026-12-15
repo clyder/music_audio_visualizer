@@ -670,6 +670,52 @@ export function renderInspector() {
     flipChk.checked = Boolean(layer.flipX);
     flipChk.onchange = () => { layer.flipX = flipChk.checked; };
     addField(container, 'Mirror Horizontally', flipChk);
+  } else if (layer.type === 'video') {
+    addField(container, 'Clip', makeSelect([
+      ['track', "Song's Game Video (Song Credits)"],
+      ['file', 'This video file']
+    ], layer.source || 'track', (v) => { layer.source = v; renderInspector(); }), true);
+    if (layer.source === 'file') {
+      const opts = [['', '— Choose from ./media/videos —'],
+        ...(state.media.videos || []).map((v) => [v.url, v.folder ? `${v.folder}/${v.name}` : v.name])];
+      if (layer.videoUrl && !opts.some(([u]) => u === layer.videoUrl)) opts.push([layer.videoUrl, '(missing file)']);
+      addField(container, 'Video File', makeSelect(opts, layer.videoUrl || '', (v) => {
+        layer.videoUrl = v;
+        const found = (state.media.videos || []).find((x) => x.url === v);
+        if (found) {
+          layer.name = found.name.replace(/\.[^.]+$/, '');
+          renderLayerList();
+          renderStageOverlay();
+        }
+      }), true);
+    } else {
+      addNote(container, 'Each song uses the clip set as its Game Video in Song Credits (auto-matched from media/videos/<Game name>/).');
+    }
+    addField(container, 'Fit', makeSelect([
+      ['cover', 'Fill box (crop)'],
+      ['contain', 'Whole frame (letterbox)'],
+      ['stretch', 'Stretch']
+    ], layer.fit || 'cover', (v) => { layer.fit = v; }));
+    const loopChk = document.createElement('input');
+    loopChk.type = 'checkbox';
+    loopChk.checked = layer.loop !== false;
+    loopChk.onchange = () => { layer.loop = loopChk.checked; };
+    addField(container, 'Loop Clip', loopChk);
+    addField(container, 'Start At (s)', makeRange(0, 600, 0.5, layer.offset ?? 0, (v) => { layer.offset = v; }));
+    addField(container, 'Speed', makeRange(0.25, 4, 0.05, layer.speed ?? 1, (v) => { layer.speed = v; }));
+    const crispChk = document.createElement('input');
+    crispChk.type = 'checkbox';
+    crispChk.checked = Boolean(layer.pixelCrisp);
+    crispChk.onchange = () => { layer.pixelCrisp = crispChk.checked; };
+    addField(container, 'Sharp Pixels', crispChk);
+    addField(container, 'Darken', makeRange(0, 0.9, 0.05, layer.darken ?? 0, (v) => { layer.darken = v; }));
+    addField(container, 'Blur', makeRange(0, 20, 0.5, layer.blur ?? 0, (v) => { layer.blur = v; }));
+    addField(container, 'Saturation', makeRange(0, 2, 0.05, layer.saturation ?? 1, (v) => { layer.saturation = v; }));
+    addField(container, 'Tint Color', makeColor(layer.tintColor || '#38f2ff', (v) => { layer.tintColor = v; }));
+    addField(container, 'Tint Amount', makeRange(0, 1, 0.05, layer.tintAmount ?? 0, (v) => { layer.tintAmount = v; }));
+    addField(container, 'Frame Color', makeColor(layer.frameColor || '#38f2ff', (v) => { layer.frameColor = v; }));
+    addField(container, 'Frame Width', makeRange(0, 12, 0.5, layer.frameWidth ?? 0, (v) => { layer.frameWidth = v; }));
+    addField(container, 'Rounded Corners', makeRange(0, 40, 1, layer.cornerRadius ?? 0, (v) => { layer.cornerRadius = v; }), true);
   } else if (layer.type === 'title') {
     const pfx = document.createElement('input');
     pfx.type = 'text';

@@ -23,7 +23,8 @@ import { registerAacEncoder } from '@mediabunny/aac-encoder';
 import { state } from './state.js';
 import { el, setStatus, formatTime, on } from './dom.js';
 import { BufferAnalyzer, ANALYSIS_SAMPLE_RATE } from './analysis.js';
-import { createRuntime, renderScene, spriteUrlsFor } from './scene.js';
+import { createRuntime, renderScene, spriteUrlsFor, videoUrlFor } from './scene.js';
+import { ClipReader, clipTime } from './video.js';
 import { waitForImages } from './sprites.js';
 import { pausePlayback } from './audio-engine.js';
 
@@ -217,6 +218,7 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
 
   let fileHandle = null;
   let output = null;
+  const clipReaders = [];
   const startedAt = performance.now();
 
   try {
@@ -242,7 +244,9 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
     });
 
     const scene = {
-      layers: structuredClone(layers),
+      // Render-queue snapshots store layers without ids; per-layer state (reaction smoothing,
+      // trails, peaks) is keyed by id, so give every layer a unique one
+      layers: structuredClone(layers).map((l, i) => ({ ...l, id: l.id || `export-layer-${i}` })),
       metadata: { ...metadata },
       crtScanlines
     };
@@ -250,6 +254,18 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
       .filter((l) => l.visible && l.type === 'image-sprite')
       .flatMap((l) => spriteUrlsFor(l, scene.metadata)));
     await document.fonts.ready;
+
+    // Gameplay clips: open a frame-exact reader for every visible video layer
+    for (const layer of scene.layers.filter((l) => l.visible && l.type === 'video')) {
+      const url = videoUrlFor(layer, scene.metadata);
+      if (!url) continue;
+      try {
+        clipReaders.push({ layer, reader: await ClipReader.open(url) });
+      } catch (err) {
+        throw new Error(`Video layer "${layer.name}": ${err.message}`);
+      }
+    }
+    const videoFrames = new Map();
 
     // 3. Open the output file and the muxer
     fileHandle = await fileApi.begin(exportFilenameFor(scene.metadata.trackName || track.name, settings));
@@ -334,7 +350,10 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
       perf.audio += performance.now() - mark;
       mark = performance.now();
       const analysis = analyzer.analyzeAt(t, dt);
-      renderScene(renderCtx, runtime, scene, { t, dt, analysis, isExport: true });
+      for (const { layer, reader } of clipReaders) {
+        videoFrames.set(layer.id, await reader.frameAt(clipTime(layer, t, reader.duration)));
+      }
+      renderScene(renderCtx, runtime, scene, { t, dt, analysis, isExport: true, videoFrames });
       if (ss > 1) ctx.drawImage(renderCtx.canvas, 0, 0, width, height);
       const pixels = ctx.getImageData(0, 0, width, height).data;
       perf.render += performance.now() - mark;
@@ -390,6 +409,8 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
       await fileApi.abort(fileHandle.id).catch(() => {});
     }
     throw err;
+  } finally {
+    for (const { reader } of clipReaders) await reader.close();
   }
 }
 

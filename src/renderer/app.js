@@ -3,7 +3,8 @@
 import { state } from './state.js';
 import { el } from './dom.js';
 import { FFT_SIZE, createAnalysisState, analyzeWindow, decayAnalysis } from './analysis.js';
-import { createRuntime, renderScene } from './scene.js';
+import { createRuntime, renderScene, videoUrlFor } from './scene.js';
+import { pauseUnusedPreviewVideos } from './video.js';
 import { wireTransport, sampleLiveAudio, filePlaybackTime, updateTransportUI, updateSeekUI } from './audio-engine.js';
 import { wireEditor, refreshEditor } from './editor.js';
 import { initCredits } from './credits.js';
@@ -41,7 +42,10 @@ function tick(nowMs) {
   lastWallMs = nowMs;
 
   // The exporter draws its own progress preview onto the canvas while it runs
-  if (state.isExporting) return;
+  if (state.isExporting) {
+    pauseUnusedPreviewVideos(new Set());
+    return;
+  }
 
   if (sampleLiveAudio(liveSamples)) {
     analyzeWindow(liveAnalysis, liveSamples, dt);
@@ -55,6 +59,9 @@ function tick(nowMs) {
   previewClock = fileTime !== null ? fileTime : previewClock + dt;
 
   renderScene(previewCtx, liveRuntime, state, { t: previewClock, dt, analysis: liveAnalysis, isExport: false });
+  pauseUnusedPreviewVideos(new Set(state.layers
+    .filter((l) => l.visible && l.type === 'video')
+    .map((l) => videoUrlFor(l, state.metadata))));
   updateMeters(liveAnalysis.bands);
   updateSeekUI();
 }

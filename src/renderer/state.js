@@ -126,6 +126,15 @@ const LAYER_DEFAULTS = {
     stars: 220, starSpeed: 0.12, starReact: 1.5, twinkle: 0.4, streak: 0,
     starSize: 1, starColor: '#ffffff', vpX: 0, vpY: 0
   },
+  video: {
+    name: 'Gameplay Video',
+    x: 0.3, y: 0.08, w: 0.4, h: 0.4,
+    band: 'kick', scaleReact: 0, hop: 0, glow: 0, tilt: 0,
+    opacity: 1, blend: 'source-over',
+    source: 'track', videoUrl: '', fit: 'cover', loop: true, offset: 0, speed: 1,
+    pixelCrisp: true, darken: 0, blur: 0, saturation: 1, tintColor: '#38f2ff', tintAmount: 0,
+    frameWidth: 2, frameColor: '#38f2ff', cornerRadius: 6
+  },
   smoke: {
     name: 'Ground Smoke',
     x: 0, y: 0.6, w: 1, h: 0.4,
@@ -237,7 +246,8 @@ export function defaultMetadata() {
     systemYear: 'Commodore 64 & Amiga • 2026',
     remixer: 'SID & Paula Studio',
     sprite1: '',
-    sprite2: ''
+    sprite2: '',
+    video1: ''
   };
 }
 
@@ -260,6 +270,7 @@ export const state = {
   media: {
     tracks: [],
     sprites: [],
+    videos: [],
     exports: []
   },
   audioMode: 'synth', // 'synth' | 'file'
