@@ -266,6 +266,8 @@ export function defaultExportSettings() {
 export const state = {
   layers: defaultLayers(),
   selectedLayerId: null,
+  /** Layers shown alone in the preview (Canvas Stack ◎). Preview only; never saved or exported. */
+  soloIds: new Set(),
   showGuides: true,
   crtScanlines: true,
   metadata: defaultMetadata(),

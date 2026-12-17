@@ -6,7 +6,7 @@ import { FFT_SIZE, createAnalysisState, analyzeWindow, decayAnalysis } from './a
 import { createRuntime, renderScene, videoUrlFor } from './scene.js';
 import { pauseUnusedPreviewVideos } from './video.js';
 import { wireTransport, sampleLiveAudio, filePlaybackTime, updateTransportUI, updateSeekUI } from './audio-engine.js';
-import { wireEditor, refreshEditor } from './editor.js';
+import { wireEditor, refreshEditor, clearSolo } from './editor.js';
 import { initCredits } from './credits.js';
 import { initMedia } from './media.js';
 import { initLayouts } from './layouts.js';
@@ -58,7 +58,15 @@ function tick(nowMs) {
   const fileTime = filePlaybackTime();
   previewClock = fileTime !== null ? fileTime : previewClock + dt;
 
-  renderScene(previewCtx, liveRuntime, state, { t: previewClock, dt, analysis: liveAnalysis, isExport: false });
+  // Solo: show only the soloed layers (even hidden ones) — preview only
+  const scene = state.soloIds.size
+    ? {
+      layers: state.layers.filter((l) => state.soloIds.has(l.id)).map((l) => (l.visible ? l : { ...l, visible: true })),
+      metadata: state.metadata,
+      crtScanlines: state.crtScanlines
+    }
+    : state;
+  renderScene(previewCtx, liveRuntime, scene, { t: previewClock, dt, analysis: liveAnalysis, isExport: false });
   pauseUnusedPreviewVideos(new Set(state.layers
     .filter((l) => l.visible && l.type === 'video')
     .map((l) => videoUrlFor(l, state.metadata))));
@@ -91,6 +99,7 @@ async function main() {
 
   wireTransport();
   wireEditor();
+  document.getElementById('soloBadge').addEventListener('click', clearSolo);
   initExporter();
   initBatch();
   initReset();

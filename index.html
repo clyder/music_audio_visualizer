@@ -173,6 +173,7 @@
             <div class="meter-chip">FULL <div class="meter-bar-track"><div id="meterFull" class="meter-bar-fill"></div></div></div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
+            <span id="soloBadge" class="pill solo-badge hidden" title="Solo is on — click to show all layers again">◎ SOLO — click to show all</span>
             <span id="stageResBadge" class="pill">Export 1920×1080 • 60 fps</span>
           </div>
         </div>
@@ -291,6 +292,12 @@
             <div id="inspTypeSpecificCard" class="card">
               <div class="card-title">Layer Options</div>
               <div id="inspTypeSpecificFields" class="field-grid"></div>
+            </div>
+
+            <!-- Floor reflection (every layer except the backdrop) -->
+            <div id="inspReflectCard" class="card">
+              <div class="card-title">Floor Reflection</div>
+              <div id="inspReflectFields" class="field-grid"></div>
             </div>
           </div>
         </div>

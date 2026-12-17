@@ -171,14 +171,90 @@ function wireStage() {
 // ---------------------------------------------------------------------------
 // Layer stack list
 // ---------------------------------------------------------------------------
+/** Move layer `id` next to `targetId`: above it in the stack (drawn on top) or below it. */
+function moveLayerTo(id, targetId, above) {
+  if (id === targetId) return;
+  const from = state.layers.findIndex((l) => l.id === id);
+  if (from < 0) return;
+  const [item] = state.layers.splice(from, 1);
+  const target = state.layers.findIndex((l) => l.id === targetId);
+  if (target < 0) {
+    state.layers.splice(from, 0, item);
+    return;
+  }
+  // The list shows the top of the stack first: "above" in the list = later in the array
+  state.layers.splice(above ? target + 1 : target, 0, item);
+  renderLayerList();
+  renderStageOverlay();
+}
+
+/** Forget soloed layers that no longer exist (e.g. after loading a layout). */
+function pruneSolo() {
+  for (const id of [...state.soloIds]) {
+    if (!state.layers.some((l) => l.id === id)) state.soloIds.delete(id);
+  }
+}
+
+export function clearSolo() {
+  state.soloIds.clear();
+  renderLayerList();
+}
+
+let draggedLayerId = null;
+
 export function renderLayerList() {
   el.layerList.innerHTML = '';
+  pruneSolo();
+  el.layerList.classList.toggle('solo-active', state.soloIds.size > 0);
+  document.getElementById('soloBadge')?.classList.toggle('hidden', state.soloIds.size === 0);
   // Display top-most layer first in UI stack
   for (let i = state.layers.length - 1; i >= 0; i--) {
     const layer = state.layers[i];
     const row = document.createElement('div');
-    row.className = 'layer-item' + (layer.id === state.selectedLayerId ? ' selected' : '');
+    const soloed = state.soloIds.has(layer.id);
+    row.className = 'layer-item' + (layer.id === state.selectedLayerId ? ' selected' : '') + (soloed ? ' soloed' : '');
     row.onclick = () => selectLayer(layer.id);
+
+    // Drag a row onto another to change the stacking order
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      draggedLayerId = layer.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/x-layer-id', layer.id);
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      draggedLayerId = null;
+      row.classList.remove('dragging');
+      el.layerList.querySelectorAll('.drop-above, .drop-below').forEach((r) => r.classList.remove('drop-above', 'drop-below'));
+    });
+    row.addEventListener('dragover', (e) => {
+      if (!draggedLayerId || draggedLayerId === layer.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const above = e.offsetY < row.offsetHeight / 2;
+      row.classList.toggle('drop-above', above);
+      row.classList.toggle('drop-below', !above);
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below'));
+    row.addEventListener('drop', (e) => {
+      if (!draggedLayerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const above = row.classList.contains('drop-above');
+      row.classList.remove('drop-above', 'drop-below');
+      moveLayerTo(draggedLayerId, layer.id, above);
+    });
+
+    const soloBtn = document.createElement('button');
+    soloBtn.className = 'icon-btn solo-btn' + (soloed ? ' active' : '');
+    soloBtn.textContent = '◎';
+    soloBtn.title = soloed ? 'Stop showing this layer alone' : 'Solo: show only this layer in the preview (export always uses all layers)';
+    soloBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (soloed) state.soloIds.delete(layer.id); else state.soloIds.add(layer.id);
+      renderLayerList();
+    };
 
     const visBtn = document.createElement('button');
     visBtn.className = 'icon-btn';
@@ -208,7 +284,7 @@ export function renderLayerList() {
     dnBtn.disabled = i === 0;
     dnBtn.onclick = (e) => { e.stopPropagation(); moveLayer(layer.id, -1); };
 
-    row.append(visBtn, meta, upBtn, dnBtn);
+    row.append(visBtn, soloBtn, meta, upBtn, dnBtn);
     el.layerList.appendChild(row);
   }
 }
@@ -387,6 +463,31 @@ function mixColors(a, b, k) {
   return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
 }
 
+/** "Floor Reflection" card: a mirrored, fading copy of the layer below it or below the horizon. */
+function renderReflectionFields(layer) {
+  const card = document.getElementById('inspReflectCard');
+  const box = document.getElementById('inspReflectFields');
+  box.innerHTML = '';
+  card.classList.toggle('hidden', layer.type === 'backdrop');
+  if (layer.type === 'backdrop') return;
+
+  const on = document.createElement('input');
+  on.type = 'checkbox';
+  on.checked = Boolean(layer.reflect);
+  on.onchange = () => { layer.reflect = on.checked; renderReflectionFields(layer); };
+  addField(box, 'Reflect on the floor', on, true);
+  if (!layer.reflect) return;
+
+  addField(box, 'Mirror At', makeSelect([
+    ['bottom', 'Its bottom edge (stands on the floor)'],
+    ['horizon', 'The horizon (floats in the sky)']
+  ], layer.reflectMode || 'bottom', (v) => { layer.reflectMode = v; }), true);
+  addField(box, 'Strength', makeRange(0, 1, 0.05, layer.reflectStrength ?? 0.35, (v) => { layer.reflectStrength = v; }));
+  addField(box, 'Fade Length', makeRange(0.02, 1, 0.01, layer.reflectFade ?? 0.35, (v) => { layer.reflectFade = v; }));
+  addField(box, 'Squash', makeRange(0.2, 1, 0.05, layer.reflectSquash ?? 0.7, (v) => { layer.reflectSquash = v; }));
+  addField(box, 'Blur', makeRange(0, 12, 0.5, layer.reflectBlur ?? 2, (v) => { layer.reflectBlur = v; }));
+}
+
 /** File-name friendly version of a layer name. */
 function fileSlug(text) {
   return String(text || 'sprite')
@@ -547,6 +648,8 @@ export function renderInspector() {
   el.inspGlowAuto.checked = !layer.glowColor;
   el.inspGlowColor.value = glowColorFor(layer);
   el.inspGlowColor.disabled = !layer.glowColor;
+
+  renderReflectionFields(layer);
 
   const container = el.inspTypeSpecificFields;
   container.innerHTML = '';

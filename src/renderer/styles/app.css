@@ -1058,3 +1058,38 @@ input[type="color"] {
 .glow-color-row input[type="color"]:disabled {
   opacity: 0.4;
 }
+
+/* Canvas Stack: drag to reorder, solo */
+.layer-item.dragging {
+  opacity: 0.45;
+}
+
+.layer-item.drop-above {
+  box-shadow: 0 -3px 0 0 var(--cyan);
+}
+
+.layer-item.drop-below {
+  box-shadow: 0 3px 0 0 var(--cyan);
+}
+
+.layer-item .solo-btn.active {
+  color: #1b1400;
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.layer-list.solo-active .layer-item:not(.soloed) {
+  opacity: 0.5;
+}
+
+.layer-item.soloed {
+  border-color: var(--amber);
+}
+
+.solo-badge {
+  cursor: pointer;
+  color: #1b1400;
+  background: var(--amber);
+  border-color: var(--amber);
+  font-weight: 700;
+}

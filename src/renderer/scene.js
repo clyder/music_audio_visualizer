@@ -1140,6 +1140,76 @@ function glowBuffer(runtime, w, h) {
   return g;
 }
 
+// ---------------------------------------------------------------------------
+// Floor reflections
+// ---------------------------------------------------------------------------
+
+/** Frame Y of the horizon: from the first visible backdrop, else a little below the middle. */
+function horizonLineY(layers, CH) {
+  const bd = layers.find((l) => l.visible && l.type === 'backdrop');
+  // The backdrop draws its horizon 6% of its height below its centre
+  return bd ? (bd.y + bd.h * 0.56) * CH : CH * 0.56;
+}
+
+/**
+ * Draw a layer's mirror image below lineY: flipped (and flattened by "squash" for a floor
+ * perspective), blurred, and fading out with distance. Uses the layer already drawn in the
+ * scratch buffer and works at half resolution, since reflections are soft anyway.
+ */
+function drawReflection(ctx, runtime, layer, lineY, opacity, blend, scale) {
+  const src = runtime.scratch.canvas;
+  const W = src.width;
+  const H = src.height;
+  const rw = Math.ceil(W / 2);
+  const rh = Math.ceil(H / 2);
+  let r = runtime.reflect;
+  if (!r || r.canvas.width !== rw || r.canvas.height !== rh) {
+    const canvas = new OffscreenCanvas(rw, rh);
+    r = { canvas, ctx: canvas.getContext('2d') };
+    runtime.reflect = r;
+  }
+  const g = r.ctx;
+  const strength = Math.max(0, Math.min(1, Number(layer.reflectStrength ?? 0.35)));
+  const fade = Math.max(0.02, Math.min(1, Number(layer.reflectFade ?? 0.35)));
+  const squash = Math.max(0.2, Math.min(1, Number(layer.reflectSquash ?? 0.7)));
+  const blur = Math.max(0, Number(layer.reflectBlur ?? 2)) * scale / 2;
+  if (strength <= 0 || lineY >= H) return;
+  const ly = lineY / 2; // in the half-resolution buffer
+
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'copy';
+  g.globalAlpha = 1;
+  g.clearRect(0, 0, rw, rh);
+  // Mirror around the line, flattened by squash; only what lands below the line is kept
+  g.beginPath();
+  g.rect(0, ly, rw, rh - ly);
+  g.clip();
+  g.setTransform(0.5, 0, 0, -0.5 * squash, 0, ly + ly * squash);
+  if (blur > 0.3) g.filter = `blur(${blur.toFixed(2)}px)`;
+  g.drawImage(src, 0, 0);
+  g.filter = 'none';
+  g.restore();
+
+  // Fade with distance below the line
+  g.save();
+  g.globalCompositeOperation = 'destination-in';
+  const fadeEnd = ly + fade * rh;
+  const grad = g.createLinearGradient(0, ly, 0, Math.max(ly + 1, fadeEnd));
+  grad.addColorStop(0, 'rgba(0,0,0,1)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, rw, rh);
+  g.restore();
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = opacity * strength;
+  ctx.globalCompositeOperation = blend;
+  ctx.drawImage(r.canvas, 0, 0, rw, rh, 0, 0, W, H);
+  ctx.restore();
+}
+
 function compositeWithGlow(ctx, runtime, { glowPx, color, opacity, blend }) {
   const src = runtime.scratch.canvas;
   const W = src.width;
@@ -1235,12 +1305,14 @@ export function renderScene(ctx, runtime, scene, frame) {
     const opacity = Math.max(0.05, Math.min(1, Number(layer.opacity ?? 1)));
     const blend = layer.blend || 'source-over';
 
-    // Glowing layers are drawn into a scratch buffer first, then composited with a bloom
+    // Glowing or reflecting layers are drawn into a scratch buffer first, then composited
     const useGlow = glowPx > 0.5;
-    const target = useGlow ? scratchLayer(runtime, CW, CH) : ctx;
+    const reflect = Boolean(layer.reflect) && layer.type !== 'backdrop';
+    const buffered = useGlow || reflect;
+    const target = buffered ? scratchLayer(runtime, CW, CH) : ctx;
 
     target.save();
-    if (!useGlow) {
+    if (!buffered) {
       target.globalAlpha = opacity;
       target.globalCompositeOperation = blend;
     }
@@ -1250,6 +1322,13 @@ export function renderScene(ctx, runtime, scene, frame) {
     render(target, rc, layer, lw, lh, f, energy, lrt);
     target.restore();
 
+    if (reflect) {
+      // Mirror line: the element's own bottom edge (standing on the floor) or the horizon
+      const lineY = layer.reflectMode === 'horizon'
+        ? horizonLineY(scene.layers, CH)
+        : (layer.y + layer.h) * CH;
+      drawReflection(ctx, runtime, layer, lineY, opacity, blend, rc.scale);
+    }
     if (useGlow) {
       compositeWithGlow(ctx, runtime, {
         glowPx,
@@ -1257,6 +1336,13 @@ export function renderScene(ctx, runtime, scene, frame) {
         opacity,
         blend
       });
+    } else if (buffered) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = opacity;
+      ctx.globalCompositeOperation = blend;
+      ctx.drawImage(runtime.scratch.canvas, 0, 0);
+      ctx.restore();
     }
   }
 

@@ -33,6 +33,12 @@ const COMMON_FIELDS = {
   hop: { kind: 'number', min: 0, max: 120, doc: 'jumps up with the music, pixels at 720p' },
   glow: { kind: 'number', min: 0, max: 60, doc: 'glow radius with the music, pixels at 720p' },
   glowColor: { kind: 'color', doc: 'glow color (leave out for automatic: the layer\'s main color)' },
+  reflect: { kind: 'bool', doc: 'mirror the layer onto the floor (not for backdrops)' },
+  reflectMode: { kind: 'enum', values: ['bottom', 'horizon'], doc: 'mirror at the layer\'s bottom edge (standing on the floor) or at the horizon (floating in the sky, like a sun)' },
+  reflectStrength: { kind: 'number', min: 0, max: 1, doc: 'reflection opacity' },
+  reflectFade: { kind: 'number', min: 0.02, max: 1, doc: 'how far the reflection reaches before fading out (fraction of the frame height)' },
+  reflectSquash: { kind: 'number', min: 0.2, max: 1, doc: 'vertical flattening of the reflection (lower = flatter floor perspective)' },
+  reflectBlur: { kind: 'number', min: 0, max: 12, doc: 'reflection blur, pixels at 720p' },
   tilt: { kind: 'number', min: -45, max: 45, doc: 'wobble angle with the music, degrees' }
 };
 
