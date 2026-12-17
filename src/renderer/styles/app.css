@@ -1048,3 +1048,9 @@ input[type="color"] {
   flex-direction: column;
   gap: 2px;
 }
+
+.layout-row .layout-load {
+  flex: 1;
+  font-size: 11px;
+  padding: 5px 6px;
+}

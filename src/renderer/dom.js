@@ -34,6 +34,8 @@ export const el = {
   layoutSelect: $('layoutSelect'),
   layoutNameInput: $('layoutNameInput'),
   btnLayoutLoad: $('btnLayoutLoad'),
+  btnLayoutLoadSong: $('btnLayoutLoadSong'),
+  layoutSongNote: $('layoutSongNote'),
   btnLayoutSave: $('btnLayoutSave'),
   btnLayoutDelete: $('btnLayoutDelete'),
   btnLayoutReset: $('btnLayoutReset'),

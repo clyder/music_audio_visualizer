@@ -82,10 +82,14 @@
               <button id="btnLayoutReset" class="icon-btn" title="Reset to the default layout">⟲</button>
             </div>
             <div class="layout-row">
-              <select id="layoutSelect" title="Saved layouts in media/layouts"></select>
-              <button id="btnLayoutLoad" title="Load the selected layout">Load</button>
+              <select id="layoutSelect" title="Saved layouts in media/layouts (♪ = saved with a song)"></select>
               <button id="btnLayoutDelete" class="icon-btn" title="Delete the selected layout" style="color:var(--red);">✕</button>
             </div>
+            <div class="layout-row">
+              <button id="btnLayoutLoad" class="layout-load" title="Apply the layout to the song that is open now">Load layout</button>
+              <button id="btnLayoutLoadSong" class="layout-load" title="Load the layout together with the song it was saved with">Load + ♪ song</button>
+            </div>
+            <div id="layoutSongNote" class="meta-note"></div>
             <div class="layout-row">
               <input id="layoutNameInput" type="text" placeholder="Layout name, e.g. C64 Neon" maxlength="60" />
               <button id="btnLayoutSave" class="accent-cyan" title="Save the current layers and settings">Save</button>

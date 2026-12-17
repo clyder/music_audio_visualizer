@@ -34,6 +34,7 @@ export function resetToDefaults() {
   setMasterVolume(0.8);
   el.layoutNameInput.value = '';
   el.layoutSelect.value = '';
+  el.layoutSelect.dispatchEvent(new Event('change'));
 
   refreshEditor();
   syncMetadataInputs();

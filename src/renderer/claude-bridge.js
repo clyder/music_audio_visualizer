@@ -211,6 +211,8 @@ function referenceText() {
 export function buildPrompt() {
   const layout = serializeLayout('Claude design');
   delete layout.savedAt;
+  delete layout.media; // the current song is described above
+
   const m = state.metadata;
   const song = state.track
     ? `${m.trackName || state.track.name}${m.game ? ` — game: ${m.game}` : ''}${m.composer ? `, composer: ${m.composer}` : ''}${m.systemYear ? `, ${m.systemYear}` : ''}`

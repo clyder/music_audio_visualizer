@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('studioAPI', {
 
   layouts: {
     list: () => ipcRenderer.invoke('layouts:list'),
+    summaries: () => ipcRenderer.invoke('layouts:summaries'),
     read: (name) => ipcRenderer.invoke('layouts:read', name),
     write: (name, data) => ipcRenderer.invoke('layouts:write', name, data),
     remove: (name) => ipcRenderer.invoke('layouts:delete', name)

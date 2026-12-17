@@ -513,6 +513,24 @@ ipcMain.handle('layouts:list', async () => {
     .sort((a, b) => a.localeCompare(b));
 });
 
+// Layout names plus the song each one was saved with (for the layout picker)
+ipcMain.handle('layouts:summaries', async () => {
+  ensureMediaDirectories();
+  const names = fs.readdirSync(LAYOUTS_DIR, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json') && !e.name.startsWith('.'))
+    .map((e) => e.name.replace(/\.json$/i, ''))
+    .sort((a, b) => a.localeCompare(b));
+  return names.map((name) => {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(LAYOUTS_DIR, `${name}.json`), 'utf8'));
+      const track = data?.media?.track;
+      return { name, song: track?.name ? { name: String(track.name), path: String(track.path || '') } : null };
+    } catch {
+      return { name, song: null };
+    }
+  });
+});
+
 ipcMain.handle('layouts:read', async (_event, name) => {
   const file = name === '.autosave' ? path.join(LAYOUTS_DIR, '.autosave.json') : layoutPath(name);
   if (!fs.existsSync(file)) return null;
