@@ -14,7 +14,7 @@
 import { state } from './state.js';
 import { setStatus, on, emit } from './dom.js';
 import {
-  FFT_SIZE, BIN_COUNT, ANALYSIS_SAMPLE_RATE, fftMagnitudes, curveGainAt, CURVE_MAX_GAIN
+  FFT_SIZE, BIN_COUNT, ANALYSIS_SAMPLE_RATE, fftMagnitudes, curveGainAt, CURVE_MAX_GAIN, CURVE_FREQS, layerCurve
 } from './analysis.js';
 
 export const SOURCES = {
@@ -77,6 +77,7 @@ const toDb = (mag) => (mag > 1e-9 ? 20 * Math.log10(mag) : -180);
 
 /** dB values (frames × BANDS) → bytes, each band scaled to its own loudness range in the song. */
 function normalizeToBytes(db, out) {
+  const tops = new Float32Array(BANDS);
   // Percentile via a 0.5 dB histogram per band (fast for millions of values)
   const MIN = -180;
   const STEPS = 2 * 220;
@@ -100,6 +101,7 @@ function normalizeToBytes(db, out) {
         if (acc >= target) { top = MIN + i / 2; break; }
       }
     }
+    tops[b] = top;
     const bottom = top - DB_RANGE;
     for (let i = 0; i < frames; i++) {
       const k = i * BANDS + b;
@@ -107,6 +109,7 @@ function normalizeToBytes(db, out) {
       out[k] = v < 0 ? 0 : v > 255 ? 255 : v;
     }
   }
+  return tops;
 }
 
 /** Median of a small Float32Array window (insertion sort, values copied). */
@@ -225,12 +228,232 @@ export async function computeSourceTimeline(audioBuffer, onProgress = () => {}) 
     harmonic: new Uint8Array(N),
     center: new Uint8Array(N)
   };
-  normalizeToBytes(dbMix, out.mix);
-  normalizeToBytes(dbHarm, out.harmonic);
-  normalizeToBytes(dbPerc, out.percussive);
-  normalizeToBytes(dbCenter, out.center);
+  const tops = {
+    mix: normalizeToBytes(dbMix, out.mix),
+    harmonic: normalizeToBytes(dbHarm, out.harmonic),
+    percussive: normalizeToBytes(dbPerc, out.percussive),
+    center: normalizeToBytes(dbCenter, out.center)
+  };
   onProgress(1);
-  return { hopSec: HOP / sr, frames, bands: BANDS, data: out };
+  const tl = { hopSec: HOP / sr, frames, bands: BANDS, data: out, tops, zones: {} };
+  findBassZone(tl);
+  findHatsZone(tl);
+  return tl;
+}
+
+// ---------------------------------------------------------------------------
+// Song zones: where kick, bass, lead and hats sit in this particular song
+// ---------------------------------------------------------------------------
+export const ZONES = {
+  kick: { label: 'Kick', color: '255, 92, 92' },
+  bass: { label: 'Bass', color: '255, 184, 56' },
+  lead: { label: 'Lead', color: '56, 242, 255' },
+  hats: { label: 'Hats', color: '190, 120, 255' }
+};
+
+const bandOf = (f) => {
+  let b = 0;
+  while (b < BANDS - 1 && BAND_FREQS[b + 1] <= f) b++;
+  return b;
+};
+
+/** Absolute dB of a stored byte (undoes the per-band scaling). */
+const absDb = (tl, source, k) => tl.tops[source][k % BANDS] - DB_RANGE + (tl.data[source][k] / 255) * DB_RANGE;
+
+/**
+ * A zone centred on the strongest band of `score` within [fLo, fHi] (smoothed over 3 bands
+ * so a single noisy band can't win), `octaves` wide. Returns {lo, hi, peak} in Hz or null.
+ */
+function peakZone(score, fLo, fHi, octaves) {
+  const b0 = bandOf(fLo);
+  const b1 = bandOf(fHi);
+  let pb = -1;
+  let best = -Infinity;
+  for (let b = b0; b <= b1; b++) {
+    const v = (score[Math.max(b0, b - 1)] + score[b] + score[Math.min(b1, b + 1)]) / 3;
+    if (v > best) { best = v; pb = b; }
+  }
+  if (pb < 0 || !Number.isFinite(best)) return null;
+  const peak = BAND_FREQS[pb];
+  const half = Math.pow(2, octaves / 2);
+  return { lo: Math.round(peak / half), hi: Math.round(Math.min(18000, peak * half)), peak: Math.round(peak), score: best };
+}
+
+/** Bass: where sustained low notes are loudest. */
+function findBassZone(tl) {
+  const score = new Float32Array(BANDS);
+  for (let b = 0; b < BANDS; b++) {
+    let acc = 0;
+    for (let i = 0; i < tl.frames; i++) acc += absDb(tl, 'harmonic', i * BANDS + b);
+    score[b] = acc / tl.frames;
+  }
+  tl.zones.bass = peakZone(score, 35, 300, 1.4);
+}
+
+/** Hats: the high range with the most frequent short hits. */
+function findHatsZone(tl) {
+  const d = tl.data.percussive;
+  const score = new Float32Array(BANDS);
+  for (let b = 0; b < BANDS; b++) {
+    let acc = 0;
+    for (let i = 1; i < tl.frames; i++) {
+      const diff = d[i * BANDS + b] - d[(i - 1) * BANDS + b];
+      if (diff > 0) acc += diff;
+    }
+    score[b] = acc / tl.frames;
+  }
+  tl.zones.hats = peakZone(score, 3000, 14000, 1.4);
+}
+
+/** Kick: the low range of the drum part that jumps on the beats (needs Essentia's beats). */
+function findKickZone(tl) {
+  const on = new Float32Array(BANDS);
+  const off = new Float32Array(BANDS);
+  let n = 0;
+  for (let j = 0; j + 1 < tl.beats.length; j++) {
+    const fb = Math.round(tl.beats[j] / tl.hopSec);
+    const fo = Math.round((tl.beats[j] + tl.beats[j + 1]) / 2 / tl.hopSec); // halfway to the next beat
+    if (fb + 2 >= tl.frames || fo >= tl.frames) break;
+    for (let b = 0; b < BANDS; b++) {
+      let m = -Infinity;
+      for (let i = fb; i <= fb + 2; i++) m = Math.max(m, absDb(tl, 'percussive', i * BANDS + b));
+      on[b] += m;
+      off[b] += absDb(tl, 'percussive', fo * BANDS + b);
+    }
+    n++;
+  }
+  if (!n) return;
+  const score = new Float32Array(BANDS);
+  for (let b = 0; b < BANDS; b++) score[b] = Math.max(0, (on[b] - off[b]) / n);
+  const z = peakZone(score, 40, 200, 1.1);
+  // A tiny contrast means there's no real kick on the beats; leave the zone out
+  tl.zones.kick = z && z.score > 1.5 ? z : null;
+}
+
+/** Lead: the range of the melody's notes, plus their first overtone (needs Essentia's melody). */
+function findLeadZone(tl, pitch) {
+  const voiced = [];
+  for (let i = 0; i < pitch.length; i += 4) if (pitch[i] > 0) voiced.push(pitch[i]);
+  if (voiced.length < 50) { tl.zones.lead = null; return; }
+  voiced.sort((a, b) => a - b);
+  // Middle of the melody's range (the tracker sometimes grabs a bass note: skip the lowest 25 %)
+  const p25 = voiced[Math.floor(voiced.length * 0.25)];
+  const p85 = voiced[Math.floor(voiced.length * 0.85)];
+  tl.zones.lead = { lo: Math.round(p25 * 0.9), hi: Math.round(Math.min(16000, p85 * 2)), peak: Math.round(voiced[voiced.length >> 1]) };
+}
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const noteName = (f) => {
+  const n = Math.round(69 + 12 * Math.log2(f / 440));
+  return `${NOTE_NAMES[((n % 12) + 12) % 12]}${Math.floor(n / 12) - 1}`;
+};
+
+/** How much melody there is, how busy it is, and its range (from Essentia's pitch track). */
+function melodyStats({ pitch, hopSec }) {
+  let voiced = 0;
+  let notes = 0;
+  let prevSemi = null;
+  let held = 0;
+  const vals = [];
+  for (let i = 0; i < pitch.length; i++) {
+    const f = pitch[i];
+    if (!(f > 0)) { prevSemi = null; held = 0; continue; }
+    voiced++;
+    if (i % 4 === 0) vals.push(f);
+    const semi = Math.round(12 * Math.log2(f / 440));
+    // a new note: a different semitone held for ≥ 30 ms
+    if (semi !== prevSemi) { held = 0; prevSemi = semi; }
+    held++;
+    if (held === Math.max(1, Math.round(0.03 / hopSec))) notes++;
+  }
+  vals.sort((a, b) => a - b);
+  const seconds = pitch.length * hopSec;
+  return {
+    presence: voiced / Math.max(1, pitch.length),
+    notesPerSec: notes / Math.max(1, voiced * hopSec), // while the melody plays
+    low: vals.length ? noteName(vals[Math.floor(vals.length * 0.05)]) : null,
+    high: vals.length ? noteName(vals[Math.floor(vals.length * 0.95)]) : null,
+    seconds
+  };
+}
+
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+
+/**
+ * Facts about a song for the Claude prompt: tempo, where the instruments sit, how drum-heavy it
+ * is, the melody, and a loudness outline. Returns text lines (only what has been measured).
+ */
+export function songFactsText(tl) {
+  if (!tl) return null;
+  const lines = [];
+  const secs = tl.frames * tl.hopSec;
+  lines.push(`- Length: ${mmss(secs)}${tl.bpm ? `, tempo ${Math.round(tl.bpm)} BPM (a beat every ${(60 / tl.bpm).toFixed(2)} s)` : ', tempo: not measured yet'}`);
+  const z = tl.zones || {};
+  const zoneText = Object.keys(ZONES)
+    .filter((k) => z[k])
+    .map((k) => `${ZONES[k].label.toLowerCase()} ${z[k].lo}–${z[k].hi} Hz`);
+  if (zoneText.length) lines.push(`- Measured ranges (what band "song-kick", "song-bass", "song-lead", "song-hats" listen to): ${zoneText.join(', ')}`);
+
+  // Drum share: percussive vs harmonic power across the song
+  let p = 0;
+  let h = 0;
+  const N = tl.frames * BANDS;
+  for (let k = 0; k < N; k += 7) {
+    p += Math.pow(10, absDb(tl, 'percussive', k) / 10);
+    h += Math.pow(10, absDb(tl, 'harmonic', k) / 10);
+  }
+  const share = p / Math.max(1e-12, p + h);
+  lines.push(`- Drums: ${share > 0.3 ? 'strong, punchy' : share > 0.15 ? 'moderate' : 'light / mostly melodic'} (${Math.round(share * 100)} % of the energy is percussive)`);
+
+  const m = tl.melodyStats;
+  if (m) {
+    lines.push(`- Lead melody: plays ${Math.round(m.presence * 100)} % of the time, ${m.notesPerSec.toFixed(1)} notes per second while playing (${m.notesPerSec > 6 ? 'very busy, arpeggio-like' : m.notesPerSec > 3 ? 'lively' : 'slow, singable'})${m.low ? `, range ${m.low}–${m.high}` : ''}`);
+  } else {
+    lines.push('- Lead melody: not measured yet');
+  }
+
+  // Loudness outline: one digit (0–9) per ~10 s of the full mix
+  const step = Math.max(1, Math.round(10 / tl.hopSec));
+  const levels = [];
+  for (let start = 0; start < tl.frames; start += step) {
+    let acc = 0;
+    let n = 0;
+    for (let i = start; i < Math.min(tl.frames, start + step); i += 2) {
+      for (let b = 0; b < BANDS; b += 3) { acc += Math.pow(10, absDb(tl, 'mix', i * BANDS + b) / 10); n++; }
+    }
+    levels.push(10 * Math.log10(acc / Math.max(1, n) + 1e-12));
+  }
+  const top = Math.max(...levels);
+  const digits = levels.map((l) => Math.max(0, Math.min(9, Math.round(9 + (l - top) / 2)))).join('');
+  lines.push(`- Loudness every 10 s (9 = loudest, each step ≈ 2 dB quieter): ${digits}`);
+  return lines.join('\n');
+}
+
+/** A curve (gains at CURVE_FREQS) that listens to a zone, fading out over ~1 octave outside it. */
+export function zoneCurve(zone) {
+  return CURVE_FREQS.map((f) => {
+    const d = f < zone.lo ? Math.log2(zone.lo / f) : f > zone.hi ? Math.log2(f / zone.hi) : 0;
+    return Math.round(1.6 * Math.exp(-Math.pow(d / 0.6, 2)) * 20) / 20;
+  });
+}
+
+/** Song preset keys stored in layer.band: 'song-kick', 'song-bass', 'song-lead', 'song-hats'. */
+export const songZoneOf = (layer) => (typeof layer.band === 'string' && layer.band.startsWith('song-') ? layer.band.slice(5) : null);
+
+/**
+ * The curve a layer listens with for this song: a Song preset follows the song's zone (so
+ * one layout fits every song), everything else uses the layer's own curve.
+ */
+export function effectiveCurve(layer, tl) {
+  const zone = songZoneOf(layer);
+  if (zone && tl?.zones?.[zone]) {
+    const z = tl.zones[zone];
+    const key = `${z.lo}-${z.hi}`;
+    tl.zoneCurves ??= {};
+    if (tl.zoneCurves[zone]?.key !== key) tl.zoneCurves[zone] = { key, gains: zoneCurve(z) };
+    return tl.zoneCurves[zone].gains;
+  }
+  return layerCurve(layer);
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +492,13 @@ export function sourceLevelRaw(tl, source, i, gains) {
   const { w, sum, max } = bandWeights(gains);
   if (!d || sum <= 0) return 0;
   const off = i * BANDS;
+  if (source === 'melody') {
+    // Only the current note's bands are lit: averaging would dilute it to nothing. Level is
+    // "a lead note is playing in this range" (its confidence), weighted by the curve there.
+    let best = 0;
+    for (let b = 0; b < BANDS; b++) if (w[b] > 0) best = Math.max(best, (w[b] / max) * d[off + b]);
+    return Math.min(1.5, (best / 255) * max);
+  }
   let acc = 0;
   for (let b = 0; b < BANDS; b++) acc += w[b] * d[off + b];
   const norm = acc / (sum * 255);
@@ -285,6 +515,19 @@ export function sourceFluxRaw(tl, source, fromI, toI, gains) {
   const { w, sum } = bandWeights(gains);
   if (!d || sum <= 0) return 0;
   let best = 0;
+  if (source === 'melody') {
+    // A new note = its band lights up: strongest rise in the range, not the average
+    const { max } = bandWeights(gains);
+    for (let i = Math.max(1, fromI + 1); i <= toI; i++) {
+      const off = i * BANDS;
+      for (let b = 0; b < BANDS; b++) {
+        if (w[b] <= 0) continue;
+        const diff = d[off + b] - d[off - BANDS + b];
+        if (diff > 0) best = Math.max(best, ((w[b] / max) * diff) / 255);
+      }
+    }
+    return best;
+  }
   for (let i = Math.max(1, fromI + 1); i <= toI; i++) {
     const off = i * BANDS;
     const prev = off - BANDS;
@@ -424,8 +667,11 @@ export function ensureMusic(tl, kind) {
       if (kind === 'beats') {
         tl.beats = r.beats;
         tl.bpm = r.bpm;
+        findKickZone(tl);
       } else {
         tl.data.melody = melodyToBands(tl, r);
+        findLeadZone(tl, r.pitch);
+        tl.melodyStats = melodyStats(r);
       }
       if (isLoaded()) {
         musicStatus[kind] = 'ready';
@@ -454,6 +700,8 @@ export function musicNeeds(layers) {
     if (!l.visible) continue;
     if (l.react === 'melody') needs.add('melody');
     if (l.reactMode === 'beat') needs.add('beats');
+    if (l.band === 'song-kick') needs.add('beats');
+    if (l.band === 'song-lead') needs.add('melody');
   }
   return needs;
 }
@@ -471,6 +719,47 @@ export function beatAt(tl, t) {
   }
   const period = lo + 1 < beats.length ? beats[lo + 1] - beats[lo] : beats[lo] - beats[lo - 1];
   return { index: lo, since: t - beats[lo], period };
+}
+
+/**
+ * How hard each beat hits in a layer's part of the song (its source + the shape of its curve),
+ * for Beat mode: the jump in that range right at the beat, not its loudness (in a busy mix most
+ * ranges are loud on every beat). Also which beats pulse when pulsing on every 2nd beat or once
+ * per bar: the phase whose beats hit hardest (kick curve → kick beats, snare curve → 2 and 4).
+ * acc is scaled so the bigger beats (90th percentile) are 1; the curve's height is applied by
+ * the caller. Cached per source/curve shape/every.
+ */
+export function beatAccents(tl, source, gains, every) {
+  const top = Math.max(...gains);
+  const shape = top > 0 ? gains.map((g) => g / top) : gains;
+  const key = `${source}|${every}|${shape.map((g) => g.toFixed(3)).join(',')}`;
+  tl.accentCache ??= new Map();
+  let e = tl.accentCache.get(key);
+  if (!e) {
+    const n = tl.beats.length;
+    const acc = new Float32Array(n);
+    for (let j = 0; j < n; j++) {
+      const fb = Math.round(tl.beats[j] / tl.hopSec);
+      // strongest rise from just before the beat to just after it (beat times can be ~1 frame off)
+      acc[j] = fb >= 2 && fb + 2 < tl.frames ? sourceFluxRaw(tl, source, fb - 2, fb + 2, shape) : 0;
+    }
+    let phase = 0;
+    let best = -1;
+    for (let p = 0; p < every; p++) {
+      let sum = 0;
+      for (let j = p; j < n; j += every) sum += acc[j];
+      if (sum > best) { best = sum; phase = p; }
+    }
+    const vals = [];
+    for (let j = phase; j < n; j += every) vals.push(acc[j]);
+    vals.sort((a, b) => a - b);
+    const ref = Math.max(0.005, vals[Math.floor(vals.length * 0.9)] || 0);
+    for (let j = 0; j < n; j++) acc[j] /= ref;
+    e = { acc, phase };
+    if (tl.accentCache.size > 32) tl.accentCache.clear();
+    tl.accentCache.set(key, e);
+  }
+  return e;
 }
 
 /** Analysis status of the loaded song, for the UI: idle | analysing | ready | failed */
@@ -494,7 +783,8 @@ async function analyseLoadedTrack(track) {
     musicStatus.beats = tl.music.beats ? (tl.beats ? 'ready' : 'analysing') : 'idle';
     musicStatus.melody = tl.music.melody ? (tl.data.melody ? 'ready' : 'analysing') : 'idle';
     musicStatus.bpm = tl.bpm || 0;
-    for (const kind of musicNeeds(state.layers || [])) ensureMusic(tl, kind);
+    // Beats first (fast), then the melody: both feed the Song zones on the graph
+    ensureMusic(tl, 'beats').catch(() => {}).finally(() => ensureMusic(tl, 'melody').catch(() => {}));
   } catch (err) {
     if (state.track?.key !== track.key) return;
     sourceStatus.state = 'failed';

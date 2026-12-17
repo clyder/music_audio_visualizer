@@ -5,8 +5,8 @@
 // exporter each own their own runtime, so they never interfere with each other.
 
 import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgDataUrl } from './sprites.js';
-import { curveEnergyRaw, curveFluxRaw, smoothEnergy, layerCurve } from './analysis.js';
-import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt } from './sources.js';
+import { curveEnergyRaw, curveFluxRaw, smoothEnergy } from './analysis.js';
+import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt, beatAccents, effectiveCurve } from './sources.js';
 import { previewVideoFrame } from './video.js';
 
 /** Reference resolution all pixel sizes are designed for. */
@@ -950,8 +950,8 @@ const HIT_DECAY_SEC = 0.15;
  * (still analysing, or the synth loop) everything falls back to the full mix.
  */
 function layerEnergy(frame, layer, lrt) {
-  const gains = layerCurve(layer);
   const tl = frame.sources?.timeline || null;
+  const gains = effectiveCurve(layer, tl); // Song presets follow this song's zones
   const idx = tl ? frameIndex(tl, frame.sources.t) : -1;
   let source = layer.react || 'mix';
   if (source === 'melody' && tl) {
@@ -959,12 +959,25 @@ function layerEnergy(frame, layer, lrt) {
     if (!tl.data.melody) source = 'center';
   }
 
-  // Beat: a pulse on every beat Essentia tracked, fading over part of the beat
+  // Beat: pulses on the beats Essentia tracked (every beat, every 2nd, or once per bar). Each
+  // pulse is as big as the layer's part of the song (source + graph) is loud on that beat.
   if (layer.reactMode === 'beat' && tl) {
     ensureMusic(tl, 'beats');
-    const beat = beatAt(tl, frame.sources.t);
+    const t = frame.sources.t;
+    const beat = beatAt(tl, t);
     if (beat) {
-      lrt.energy = Math.exp(-beat.since / Math.max(0.06, beat.period * 0.3));
+      const every = [1, 2, 4].includes(Number(layer.beatEvery)) ? Number(layer.beatEvery) : 1;
+      const acc = beatAccents(tl, source, gains, every);
+      const j = beat.index - (((beat.index - acc.phase) % every) + every) % every;
+      if (j < 0) {
+        lrt.energy = 0;
+        return 0;
+      }
+      // Pulse size: how hard this beat hits in the layer's range, times the curve's height
+      // (1× on the graph = normal). Beats with no hit in the range still give a small tick.
+      const size = Math.min(1.5, Math.max(0.1, Math.min(1, acc.acc[j])) * Math.max(...gains));
+      const decay = beat.period * (every === 1 ? 0.3 : 0.25 * every);
+      lrt.energy = size * Math.exp(-(t - tl.beats[j]) / Math.max(0.06, decay));
       return lrt.energy;
     }
     // no beats yet (analysing, or before the first beat): fall through to Hits

@@ -180,9 +180,12 @@ export const CURVE_PRESETS = {
 };
 
 /** A layer's curve: its own, or the preset matching its (older) band setting. */
+/** Generic stand-ins for the Song presets when the song hasn't been measured. */
+const SONG_FALLBACK = { 'song-kick': 'kick', 'song-bass': 'sub', 'song-lead': 'highMid', 'song-hats': 'hats' };
+
 export function layerCurve(layer) {
   if (Array.isArray(layer.curve) && layer.curve.length === CURVE_FREQS.length) return layer.curve;
-  return (CURVE_PRESETS[layer.band] || CURVE_PRESETS.full).gains;
+  return (CURVE_PRESETS[layer.band] || CURVE_PRESETS[SONG_FALLBACK[layer.band]] || CURVE_PRESETS.full).gains;
 }
 
 /** Gain of a curve at frequency f, interpolated in log-frequency. */

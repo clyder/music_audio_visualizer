@@ -12,6 +12,7 @@ import { compileScopeFormula } from './scene.js';
 import { setStatus } from './dom.js';
 import { applyLayout, serializeLayout } from './layouts.js';
 import { applyCredits } from './credits.js';
+import { songFactsText } from './sources.js';
 
 // ---------------------------------------------------------------------------
 // Field reference
@@ -27,10 +28,11 @@ const COMMON_FIELDS = {
   h: { kind: 'number', min: 0.05, max: 1.4, doc: 'height, fraction of frame height' },
   opacity: { kind: 'number', min: 0.05, max: 1, doc: 'layer opacity' },
   blend: { kind: 'enum', values: ['source-over', 'screen', 'lighter'], doc: 'source-over = normal, screen = soft light, lighter = additive glow' },
-  band: { kind: 'enum', values: [...Object.keys(CURVE_PRESETS), 'custom'], aliases: Object.fromEntries(Object.entries(CURVE_PRESETS).map(([k, p]) => [p.label.toLowerCase(), k])), doc: 'which part of the music drives the layer (preset name); set "custom" when giving your own curve' },
+  band: { kind: 'enum', values: [...Object.keys(CURVE_PRESETS), 'song-kick', 'song-bass', 'song-lead', 'song-hats', 'custom'], aliases: Object.fromEntries(Object.entries(CURVE_PRESETS).map(([k, p]) => [p.label.toLowerCase(), k])), doc: 'which part of the music drives the layer (preset name). song-kick / song-bass / song-lead / song-hats are measured in each song and refit to every song (best choice; leave curve out with them). Set "custom" when giving your own curve' },
   curve: { kind: 'curve', doc: `optional: ${CURVE_FREQS.length} gains 0..${CURVE_MAX_GAIN} for ${CURVE_FREQS.join(', ')} Hz — how strongly each frequency drives the layer (1 = normal). Overrides band.` },
   react: { kind: 'enum', values: ['mix', 'percussive', 'harmonic', 'center', 'melody'], doc: 'which part of the song drives the layer: full mix, percussive (drums), harmonic (bass notes, leads, pads, vocals), center (lead vocal / melody) or melody (the lead melody line, traced note by note; pair with reactMode hits to jump on every new note). Combine with band/curve for the frequency range.' },
-  reactMode: { kind: 'enum', values: ['level', 'hits', 'beat'], doc: 'level = follow how loud the range is; hits = punch on sudden hits (kicks, snares) and fade; beat = steady pulse on every beat of the tempo (ignores band and source)' },
+  reactMode: { kind: 'enum', values: ['level', 'hits', 'beat'], doc: 'level = follow how loud the range is; hits = punch on sudden hits (kicks, snares) and fade; beat = steady pulse on the beats of the tempo, each pulse as big as band/source are loud on that beat' },
+  beatEvery: { kind: 'enum', values: ['1', '2', '4'], doc: 'with reactMode beat: pulse on every beat (1), every 2nd beat (2) or once per bar (4)' },
   scaleReact: { kind: 'number', min: 0, max: 1.2, doc: 'grows with the music (0 = no pulse)' },
   hop: { kind: 'number', min: 0, max: 120, doc: 'jumps up with the music, pixels at 720p' },
   glow: { kind: 'number', min: 0, max: 60, doc: 'glow radius with the music, pixels at 720p' },
@@ -245,7 +247,7 @@ WHAT I WANT:
 <<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". >>>
 
 Current song: ${song}
-
+${songAnalysisBlock()}
 HOW TO ANSWER:
 - Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.
 - Keep "app": "sid-paula-studio" and "version": 1.
@@ -254,6 +256,7 @@ HOW TO ANSWER:
 - Colors are "#rrggbb".
 - Optionally add "credits": { "trackName", "game", "composer", "systemYear" } if you know them for this song (only facts you are sure of).
 - Optionally change "settings.export" (res, fps, format, quality, aa) and "settings.crtScanlines".
+- REACTIONS: use the SONG ANALYSIS (if given) to pick how each layer reacts. Prefer band "song-kick" / "song-bass" / "song-lead" / "song-hats" over fixed bands: they are measured in each song. Suggested: bouncing sprites on reactMode "beat" with react "percussive" and band "song-kick" (beatEvery 2 or 4 when the tempo is fast, 1 when slow); spectra / superscopes on react "melody" with band "song-lead" and reactMode "hits" when the lead is busy, "level" when it is slow; backdrops / smoke on react "harmonic" with band "song-bass". Keep a few layers on react "mix" so the whole picture still breathes with the music. If the drums are light, rely more on melody and harmonic than on beats.
 - GAME LOGO: if you can search the web, find the game's logo (a transparent PNG or an SVG is best; Wikipedia / Wikimedia Commons, MobyGames, Lemon64 and Lemon Amiga are good sources). Add it as "assets": [{ "kind": "logo", "url": "<direct https link to the image file itself>", "page": "<web page where you found it>" }]. The url must open the image file (ending in .png, .svg, .jpg, .gif or .webp), not a web page. Only give links you actually found — never guess one. To show the logo, add an "image-sprite" layer with "source": "track1": the app puts the downloaded logo there. You may also add a title-screen image with "kind": "image" (it goes to "track2").
 - You can draw your own sprites: pixel art ("sprite" layer with "pixelArt") or vector art ("image-sprite" layer with "source": "svg" and "svgFrames"). Make them ORIGINAL designs inspired by the game's world and mood, not copies of the game's actual sprites or logos.
 
@@ -275,6 +278,13 @@ ${JSON.stringify(layout, null, 2)}
 `;
 }
 
+/** Measured facts about the loaded song (tempo, instrument ranges, melody, loudness). */
+function songAnalysisBlock() {
+  const tl = state.sourceTimeline && state.sourceTrackKey === state.track?.key ? state.sourceTimeline : null;
+  const facts = songFactsText(tl);
+  return facts ? `\nSONG ANALYSIS (measured by the app):\n${facts}\n` : '';
+}
+
 async function copyForClaude() {
   const text = buildPrompt();
   let copied = false;
@@ -293,7 +303,9 @@ async function copyForClaude() {
     setStatus('Could not copy to the clipboard — click into the app window and try again.', 'err');
     return;
   }
-  setStatus(`Copied a ${Math.round(text.length / 1000)} kB prompt for Claude. Paste it into Claude chat and replace the <<< … >>> line with your idea.`);
+  const tl = state.sourceTimeline && state.sourceTrackKey === state.track?.key ? state.sourceTimeline : null;
+  const partial = state.track && (!tl || !tl.bpm || !tl.melodyStats) ? ' (song analysis still running — copy again in a few seconds for tempo and melody)' : '';
+  setStatus(`Copied a ${Math.round(text.length / 1000)} kB prompt for Claude${partial}. Paste it into Claude chat and replace the <<< … >>> line with your idea.`);
 }
 
 // ---------------------------------------------------------------------------

@@ -261,12 +261,21 @@
               <div class="card-title"><span>Reacts To</span><span id="curveReadout" class="val"></span></div>
               <canvas id="curveGraph" class="curve-graph" width="600" height="240" title="Drag up/down to set how strongly each frequency drives this layer. Drag across to paint. Double-click a point to reset it."></canvas>
               <div id="curvePresets" class="curve-presets"></div>
+              <div id="songPresets" class="curve-presets song-presets" title="Ranges measured in this song (shaded on the graph). A layer set to a Song preset refits to every song it plays."></div>
               <div class="layout-row react-row">
                 <select id="reactSource" title="Which part of the song drives this layer"></select>
                 <select id="reactMode" title="Level: follows how loud the range is. Hits: reacts to sudden hits (kicks, snares…) in the range. Beat: a steady pulse on every beat (Essentia beat tracker)">
                   <option value="level">Level</option>
                   <option value="hits">Hits</option>
                   <option value="beat">Beat (steady pulse)</option>
+                </select>
+              </div>
+              <div id="beatEveryRow" class="layout-row react-row" hidden>
+                <label for="beatEvery" class="meta-note">Pulse on</label>
+                <select id="beatEvery" title="Which beats pulse. Every 2nd beat and once per bar pick the beats with the strongest hits (usually the kick).">
+                  <option value="1">Every beat</option>
+                  <option value="2">Every 2nd beat</option>
+                  <option value="4">Once per bar (4 beats)</option>
                 </select>
               </div>
               <div id="sourceStatusNote" class="meta-note"></div>

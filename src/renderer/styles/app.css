@@ -1098,3 +1098,54 @@ input[type="color"] {
   flex: 1;
   min-width: 0;
 }
+
+.song-presets button {
+  border-style: dashed;
+}
+
+.song-presets button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+#beatEveryRow label {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.song-presets button {
+  color: var(--zone);
+  border-color: color-mix(in srgb, var(--zone) 55%, transparent);
+}
+
+.song-presets button.active {
+  background: color-mix(in srgb, var(--zone) 22%, transparent);
+  color: var(--zone);
+  border-style: solid;
+}
+
+/* "Reacts To": rows that don't apply are hidden; presets that can't react are dimmed */
+.react-row[hidden] {
+  display: none !important;
+}
+
+.curve-presets button.not-applicable {
+  opacity: 0.3;
+}
+
+.curve-presets button.not-applicable:hover {
+  opacity: 0.55;
+}
+
+#curveReadout {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-title:has(#curveReadout) > span:first-child {
+  white-space: nowrap;
+  flex: none;
+}

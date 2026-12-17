@@ -6,7 +6,7 @@
 
 import { getSelectedLayer, state } from './state.js';
 import { el, on } from './dom.js';
-import { SOURCES, BAND_FREQS, sourceStatus, musicStatus, frameIndex } from './sources.js';
+import { SOURCES, BAND_FREQS, ZONES, sourceStatus, musicStatus, frameIndex, effectiveCurve, songZoneOf } from './sources.js';
 import {
   CURVE_FREQS, CURVE_MAX_GAIN, CURVE_PRESETS, layerCurve, curveGainAt, BIN_COUNT, FFT_SIZE
 } from './analysis.js';
@@ -50,12 +50,25 @@ function nearestIndex(x) {
   return best;
 }
 
+/** The loaded song's analysis, if it belongs to the song that is loaded now. */
+const loadedTimeline = () => (state.sourceTimeline && state.sourceTrackKey === state.track?.key ? state.sourceTimeline : null);
+
 function setGain(layer, index, gain) {
-  const curve = [...layerCurve(layer)];
+  const curve = [...effectiveCurve(layer, loadedTimeline())]; // editing a Song preset starts from its shape
   curve[index] = Math.round(Math.max(0, Math.min(CURVE_MAX_GAIN, gain)) * 20) / 20;
   layer.curve = curve;
   layer.band = 'custom';
   onCurveChanged(layer);
+}
+
+function applySongPreset(zone) {
+  const layer = getSelectedLayer();
+  const z = loadedTimeline()?.zones?.[zone];
+  if (!layer || !z) return;
+  layer.band = `song-${zone}`;
+  layer.curve = effectiveCurve(layer, loadedTimeline()).slice(); // fallback when no analysis exists
+  onCurveChanged(layer);
+  refreshCurveEditor();
 }
 
 function applyPreset(key) {
@@ -68,6 +81,8 @@ function applyPreset(key) {
 }
 
 export function curveLabel(layer) {
+  const zone = songZoneOf(layer);
+  if (zone) return `Song ${ZONES[zone]?.label || zone}`;
   return CURVE_PRESETS[layer.band]?.label || 'Custom';
 }
 
@@ -100,11 +115,87 @@ export function refreshCurveEditor() {
   if (layer) {
     el.reactSource.value = layer.react || 'mix';
     el.reactMode.value = layer.reactMode || 'level';
+    el.beatEvery.value = String(layer.beatEvery || 1);
+    el.beatEveryRow.hidden = layer.reactMode !== 'beat';
   }
+  refreshSongPresets();
   updateSourceNote();
   for (const btn of el.curvePresets.querySelectorAll('button')) {
     btn.classList.toggle('active', Boolean(layer) && layer.band === btn.dataset.preset);
   }
+}
+
+/** Presets that can't do anything with a source: the melody holds only lead notes, no drums. */
+const NOT_FOR_SOURCE = {
+  melody: { presets: ['kick', 'snare', 'hats'], zones: ['kick', 'hats'], why: 'Melody holds only the lead notes, no drums' }
+};
+
+function refreshApplicable() {
+  const layer = getSelectedLayer();
+  const na = NOT_FOR_SOURCE[layer?.react] || { presets: [], zones: [] };
+  for (const btn of el.curvePresets.querySelectorAll('button')) {
+    const off = na.presets.includes(btn.dataset.preset);
+    btn.classList.toggle('not-applicable', off);
+    btn.title = off ? na.why : '';
+  }
+  for (const btn of el.songPresets.querySelectorAll('button')) {
+    if (na.zones.includes(btn.dataset.zone)) {
+      btn.classList.add('not-applicable');
+      btn.title = na.why;
+    } else {
+      btn.classList.remove('not-applicable');
+    }
+  }
+}
+
+function refreshSongPresets() {
+  const layer = getSelectedLayer();
+  const zones = loadedTimeline()?.zones || {};
+  for (const btn of el.songPresets.querySelectorAll('button')) {
+    const z = zones[btn.dataset.zone];
+    btn.disabled = !z;
+    btn.classList.toggle('active', Boolean(layer) && layer.band === `song-${btn.dataset.zone}`);
+    const what = { kick: 'beats', lead: 'melody' }[btn.dataset.zone];
+    btn.title = z
+      ? `${ZONES[btn.dataset.zone].label} in this song: ${z.lo}–${z.hi} Hz`
+      : what && sourceStatus.state === 'ready' && musicStatus[what] !== 'failed'
+        ? `Measuring… (Essentia is finding the ${what})`
+        : 'Load a song to measure it';
+  }
+  refreshApplicable();
+}
+
+const fmtHz = (f) => (f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 0 : 1)}k` : `${f}`);
+
+/** Shaded bands on the graph where this song's kick, bass, lead and hats sit. */
+function drawZones(g, xOf, plotH) {
+  const zones = loadedTimeline()?.zones;
+  if (!zones) return;
+  const layer = getSelectedLayer();
+  const order = ['bass', 'kick', 'lead', 'hats'];
+  g.save();
+  // The canvas is shown at ~40 % size: draw labels large so they stay readable
+  g.font = 'bold 21px "IBM Plex Mono", monospace';
+  g.textBaseline = 'top';
+  const rowH = 25;
+  order.forEach((key, row) => {
+    const z = zones[key];
+    if (!z) return;
+    const x0 = xOf(Math.max(F_MIN, z.lo));
+    const x1 = xOf(Math.min(F_MAX, z.hi));
+    const active = layer && layer.band === `song-${key}`;
+    g.fillStyle = `rgba(${ZONES[key].color}, ${active ? 0.22 : 0.1})`;
+    g.fillRect(x0, PAD.top, x1 - x0, plotH);
+    g.fillStyle = `rgba(${ZONES[key].color}, ${active ? 1 : 0.75})`;
+    g.fillRect(x0, PAD.top + row * rowH, x1 - x0, 4);
+    const label = ZONES[key].label;
+    const tx = Math.min(x0 + 4, PAD.left + (el.curveGraph.width - PAD.left - PAD.right) - g.measureText(label).width - 4);
+    g.fillStyle = 'rgba(7, 10, 18, 0.7)';
+    g.fillRect(tx - 2, PAD.top + 5 + row * rowH, g.measureText(label).width + 4, 20);
+    g.fillStyle = `rgba(${ZONES[key].color}, ${active ? 1 : 0.85})`;
+    g.fillText(label, tx, PAD.top + 6 + row * rowH);
+  });
+  g.restore();
 }
 
 function draw() {
@@ -114,12 +205,13 @@ function draw() {
 
   const { c, plotW, plotH, xOf, fOf, yOf } = geometry();
   const g = c.getContext('2d');
-  const gains = layerCurve(layer);
+  const gains = effectiveCurve(layer, loadedTimeline());
   const bottom = PAD.top + plotH;
 
   g.clearRect(0, 0, c.width, c.height);
   g.fillStyle = '#070a12';
   g.fillRect(PAD.left, PAD.top, plotW, plotH);
+  drawZones(g, xOf, plotH);
 
   // Spectrum (dim) and the part of it this layer listens to (bright): the chosen source from
   // the song analysis while the song plays, otherwise the live full mix
@@ -219,9 +311,8 @@ function draw() {
   g.fillStyle = '#3dff9e';
   g.fillRect(meterX, bottom - meterH, 12, meterH);
 
-  const srcLabel = source !== 'mix' ? ` • ${source}` : '';
-  const modeLabel = layer.reactMode && layer.reactMode !== 'level' ? ` • ${layer.reactMode}` : '';
-  el.curveReadout.textContent = `${curveLabel(layer)}${srcLabel}${modeLabel} • ${Math.round(energy * 100)}%`;
+  // Source and mode are in the dropdowns below; keep this short and fixed-width so it never wraps
+  el.curveReadout.textContent = `${curveLabel(layer)} • ${String(Math.round(energy * 100)).padStart(3, '\u2007')}%`;
 }
 
 export function initCurveEditor(changed) {
@@ -238,15 +329,33 @@ export function initCurveEditor(changed) {
     if (!layer) return;
     layer.react = el.reactSource.value;
     updateSourceNote();
+    refreshApplicable();
     onCurveChanged(layer);
   });
   el.reactMode.addEventListener('change', () => {
     const layer = getSelectedLayer();
     if (!layer) return;
     layer.reactMode = el.reactMode.value;
+    el.beatEveryRow.hidden = layer.reactMode !== 'beat';
     updateSourceNote();
     onCurveChanged(layer);
   });
+  el.beatEvery.addEventListener('change', () => {
+    const layer = getSelectedLayer();
+    if (!layer) return;
+    layer.beatEvery = Number(el.beatEvery.value);
+    onCurveChanged(layer);
+  });
+  for (const key of Object.keys(ZONES)) {
+    const btn = document.createElement('button');
+    btn.textContent = `Song ${ZONES[key].label}`;
+    btn.dataset.zone = key;
+    btn.disabled = true;
+    btn.style.setProperty('--zone', `rgb(${ZONES[key].color})`);
+    btn.onclick = () => applySongPreset(key);
+    el.songPresets.appendChild(btn);
+  }
+  on('sources-status', refreshSongPresets);
   on('sources-status', updateSourceNote);
 
   for (const [key, preset] of Object.entries(CURVE_PRESETS)) {
