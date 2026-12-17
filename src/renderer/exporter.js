@@ -25,7 +25,7 @@ import { el, setStatus, formatTime, on } from './dom.js';
 import { BufferAnalyzer, ANALYSIS_SAMPLE_RATE } from './analysis.js';
 import { createRuntime, renderScene, spriteUrlsFor, videoUrlFor } from './scene.js';
 import { ClipReader, clipTime } from './video.js';
-import { timelineFor } from './sources.js';
+import { timelineFor, ensureMusic, musicNeeds } from './sources.js';
 import { waitForImages } from './sprites.js';
 import { pausePlayback } from './audio-engine.js';
 
@@ -270,10 +270,17 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
 
     // Song analysis for layers reacting to percussive / harmonic / centre parts (cached per song)
     let sourceTimeline = null;
-    if (scene.layers.some((l) => l.visible && ((l.react && l.react !== 'mix') || l.reactMode === 'hits'))) {
+    if (scene.layers.some((l) => l.visible && ((l.react && l.react !== 'mix') || (l.reactMode && l.reactMode !== 'level')))) {
       onProgress({ fraction: 0, text: 'Analysing song (drums / melody / centre)…' });
       sourceTimeline = await timelineFor(track, audioBuffer);
       if (job.cancelled) throw new ExportCancelled();
+      // Essentia beats / melody (cached if the preview already found them)
+      const needs = [...musicNeeds(scene.layers)];
+      if (needs.length) {
+        onProgress({ fraction: 0, text: `Essentia: finding ${needs.join(' and ')}… (melody takes ~10–20 s)` });
+        await Promise.all(needs.map((kind) => ensureMusic(sourceTimeline, kind)));
+        if (job.cancelled) throw new ExportCancelled();
+      }
     }
 
     // 3. Open the output file and the muxer

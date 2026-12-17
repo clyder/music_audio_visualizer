@@ -6,7 +6,7 @@
 
 import { getSelectedLayer, state } from './state.js';
 import { el, on } from './dom.js';
-import { SOURCES, BAND_FREQS, sourceStatus, frameIndex } from './sources.js';
+import { SOURCES, BAND_FREQS, sourceStatus, musicStatus, frameIndex } from './sources.js';
 import {
   CURVE_FREQS, CURVE_MAX_GAIN, CURVE_PRESETS, layerCurve, curveGainAt, BIN_COUNT, FFT_SIZE
 } from './analysis.js';
@@ -75,11 +75,24 @@ function updateSourceNote() {
   const layer = getSelectedLayer();
   const usesSource = layer && layer.react && layer.react !== 'mix';
   const s = sourceStatus.state;
-  el.sourceStatusNote.textContent =
+  let text =
     s === 'analysing' ? `Analysing song… ${Math.round(sourceStatus.progress * 100)}% (full mix is used until it's done)`
       : s === 'ready' ? (usesSource ? '✓ Song analysed — this layer follows its chosen part.' : '✓ Song analysed — Percussive / Harmonic / Center are available.')
         : s === 'failed' ? `Song analysis failed: ${sourceStatus.error}`
-          : usesSource ? 'No song loaded: the full mix is used.' : '';
+          : usesSource || layer?.reactMode === 'beat' ? 'No song loaded: the full mix is used.' : '';
+  if (s === 'ready' && layer) {
+    const essentiaLine = (kind, busy, done) =>
+      musicStatus[kind] === 'analysing' ? busy
+        : musicStatus[kind] === 'ready' ? done
+          : musicStatus[kind] === 'failed' ? `Essentia ${kind} failed: ${musicStatus.error}` : '';
+    if (layer.reactMode === 'beat') {
+      text += ' ' + essentiaLine('beats', 'Essentia is finding the beats (~6 s, Hits until then)…', `♩ ${Math.round(musicStatus.bpm)} BPM`);
+    }
+    if (layer.react === 'melody') {
+      text += ' ' + essentiaLine('melody', 'Essentia is tracing the melody (~10–20 s, Center until then)…', '♪ Melody traced.');
+    }
+  }
+  el.sourceStatusNote.textContent = text.trim();
 }
 
 export function refreshCurveEditor() {
@@ -115,7 +128,7 @@ function draw() {
   const source = layer.react || 'mix';
   const audio = document.getElementById('audioElement');
   if (tl && source !== 'mix' && state.sourceTrackKey === state.track?.key && !audio.paused) {
-    const data = tl.data[source];
+    const data = tl.data[source] || tl.data.center;
     const off = frameIndex(tl, audio.currentTime) * tl.bands;
     const step = 3;
     let b = 0;
@@ -207,7 +220,7 @@ function draw() {
   g.fillRect(meterX, bottom - meterH, 12, meterH);
 
   const srcLabel = source !== 'mix' ? ` • ${source}` : '';
-  const modeLabel = layer.reactMode === 'hits' ? ' • hits' : '';
+  const modeLabel = layer.reactMode && layer.reactMode !== 'level' ? ` • ${layer.reactMode}` : '';
   el.curveReadout.textContent = `${curveLabel(layer)}${srcLabel}${modeLabel} • ${Math.round(energy * 100)}%`;
 }
 
@@ -231,6 +244,7 @@ export function initCurveEditor(changed) {
     const layer = getSelectedLayer();
     if (!layer) return;
     layer.reactMode = el.reactMode.value;
+    updateSourceNote();
     onCurveChanged(layer);
   });
   on('sources-status', updateSourceNote);

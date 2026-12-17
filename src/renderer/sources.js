@@ -21,7 +21,15 @@ export const SOURCES = {
   mix: 'Full mix',
   percussive: 'Percussive (drums)',
   harmonic: 'Harmonic (melody, bass, vocals)',
-  center: 'Center (lead / vocal)'
+  center: 'Center (lead / vocal)',
+  melody: 'Melody (lead notes, Essentia)'
+};
+
+/** Reaction modes. "beat" uses Essentia's beat tracker. */
+export const REACT_MODES = {
+  level: 'Level',
+  hits: 'Hits',
+  beat: 'Beat (steady pulse)'
 };
 
 const HOP = 1024; // ≈ 21 ms at 48 kHz
@@ -308,7 +316,10 @@ export function timelineFor(track, audioBuffer = null, onProgress) {
         const ctx = new OfflineAudioContext(2, 1, ANALYSIS_SAMPLE_RATE);
         buffer = await ctx.decodeAudioData(await res.arrayBuffer());
       }
-      return computeSourceTimeline(buffer, onProgress);
+      const tl = await computeSourceTimeline(buffer, onProgress);
+      tl.track = track;
+      tl.music = {}; // Essentia results, filled on demand: beats, melody
+      return tl;
     })();
     p.catch(() => cache.delete(track.key));
     cache.set(track.key, p);
@@ -317,12 +328,158 @@ export function timelineFor(track, audioBuffer = null, onProgress) {
   return p;
 }
 
+// ---------------------------------------------------------------------------
+// Essentia: beat tracking and melody extraction, in a worker, on demand
+// ---------------------------------------------------------------------------
+const ESSENTIA_RATE = 44100;
+let worker = null;
+let nextJob = 1;
+const jobs = new Map();
+
+function essentiaWorker() {
+  if (!worker) {
+    worker = new Worker(new URL('./essentia-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const job = jobs.get(e.data.id);
+      if (!job) return;
+      jobs.delete(e.data.id);
+      if (e.data.ok) job.resolve(e.data); else job.reject(new Error(e.data.error));
+    };
+    worker.onerror = (e) => {
+      for (const job of jobs.values()) job.reject(new Error(e.message || 'Essentia worker failed'));
+      jobs.clear();
+      worker = null;
+    };
+  }
+  return worker;
+}
+
+const monoCache = new WeakMap(); // timeline → Promise<Float32Array> (44.1 kHz mono)
+
+function monoFor(tl) {
+  let p = monoCache.get(tl);
+  if (!p) {
+    p = (async () => {
+      const res = await fetch(tl.track.url);
+      const ctx = new OfflineAudioContext(2, 1, ESSENTIA_RATE);
+      const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+      const L = buf.getChannelData(0);
+      const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+      const mono = new Float32Array(buf.length);
+      for (let i = 0; i < mono.length; i++) mono[i] = (L[i] + R[i]) * 0.5;
+      return mono;
+    })();
+    monoCache.set(tl, p);
+  }
+  return p;
+}
+
+async function runEssentia(tl, kind) {
+  const mono = (await monoFor(tl)).slice(); // the copy is transferred to the worker
+  const id = nextJob++;
+  return new Promise((resolve, reject) => {
+    jobs.set(id, { resolve, reject });
+    essentiaWorker().postMessage({ id, kind, mono, sampleRate: ESSENTIA_RATE }, [mono.buffer]);
+  });
+}
+
+/** Melody pitch track → a "spectrum" that has only the current lead note lit. */
+function melodyToBands(tl, { pitch, confidence, hopSec }) {
+  const out = new Uint8Array(tl.frames * BANDS);
+  const perFrame = tl.hopSec / hopSec;
+  for (let i = 0; i < tl.frames; i++) {
+    // pitch frames covering the window that ends at this frame
+    const j1 = Math.min(pitch.length, Math.round((i + 0.5) * perFrame));
+    const j0 = Math.max(0, j1 - Math.max(1, Math.round(perFrame)));
+    let f = 0;
+    let c = 0;
+    for (let j = j0; j < j1; j++) {
+      if (pitch[j] > 0 && confidence[j] >= c) { f = pitch[j]; c = confidence[j]; }
+    }
+    if (!(f > 0)) continue;
+    let b = 0;
+    while (b < BANDS - 1 && BAND_FREQS[b + 1] <= f) b++;
+    if (b < BANDS - 1 && f / BAND_FREQS[b] > BAND_FREQS[b + 1] / f) b++;
+    const v = Math.round(170 + 85 * Math.min(1, c));
+    out[i * BANDS + b] = v;
+    if (b > 0) out[i * BANDS + b - 1] = v >> 1;
+    if (b < BANDS - 1) out[i * BANDS + b + 1] = v >> 1;
+  }
+  return out;
+}
+
+/** Status of the Essentia analyses for the loaded song: kind → idle | analysing | ready | failed */
+export const musicStatus = { beats: 'idle', melody: 'idle', bpm: 0, error: '' };
+
+/**
+ * Make sure Essentia's beats or melody exist for this timeline (runs once, then cached).
+ * Resolves when ready; safe to call every frame.
+ */
+export function ensureMusic(tl, kind) {
+  if (!tl?.music || !tl.track) return Promise.resolve(null);
+  if (!tl.music[kind]) {
+    const isLoaded = () => state.sourceTimeline === tl;
+    if (isLoaded()) { musicStatus[kind] = 'analysing'; emit('sources-status'); }
+    tl.music[kind] = runEssentia(tl, kind).then((r) => {
+      if (kind === 'beats') {
+        tl.beats = r.beats;
+        tl.bpm = r.bpm;
+      } else {
+        tl.data.melody = melodyToBands(tl, r);
+      }
+      if (isLoaded()) {
+        musicStatus[kind] = 'ready';
+        if (kind === 'beats') musicStatus.bpm = r.bpm;
+        emit('sources-status');
+      }
+      return r;
+    }, (err) => {
+      if (isLoaded()) {
+        musicStatus[kind] = 'failed';
+        musicStatus.error = err.message;
+        emit('sources-status');
+      }
+      setStatus(`Essentia ${kind} analysis failed: ${err.message}`, 'warn');
+      throw err;
+    });
+    tl.music[kind].catch(() => {});
+  }
+  return tl.music[kind];
+}
+
+/** What Essentia analyses a scene needs. */
+export function musicNeeds(layers) {
+  const needs = new Set();
+  for (const l of layers) {
+    if (!l.visible) continue;
+    if (l.react === 'melody') needs.add('melody');
+    if (l.reactMode === 'beat') needs.add('beats');
+  }
+  return needs;
+}
+
+/** Time since the last beat at t, and the beat period around it; null before beats are known. */
+export function beatAt(tl, t) {
+  const beats = tl?.beats;
+  if (!beats || beats.length < 2) return null;
+  let lo = 0;
+  let hi = beats.length - 1;
+  if (t < beats[0]) return null;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (beats[mid] <= t) lo = mid; else hi = mid - 1;
+  }
+  const period = lo + 1 < beats.length ? beats[lo + 1] - beats[lo] : beats[lo] - beats[lo - 1];
+  return { index: lo, since: t - beats[lo], period };
+}
+
 /** Analysis status of the loaded song, for the UI: idle | analysing | ready | failed */
 export const sourceStatus = { state: 'idle', progress: 0, error: '' };
 
 async function analyseLoadedTrack(track) {
   state.sourceTimeline = null;
   state.sourceTrackKey = track.key;
+  musicStatus.beats = musicStatus.melody = 'idle';
   sourceStatus.state = 'analysing';
   sourceStatus.progress = 0;
   emit('sources-status');
@@ -334,6 +491,10 @@ async function analyseLoadedTrack(track) {
     if (state.track?.key !== track.key) return; // another song was loaded meanwhile
     state.sourceTimeline = tl;
     sourceStatus.state = 'ready';
+    musicStatus.beats = tl.music.beats ? (tl.beats ? 'ready' : 'analysing') : 'idle';
+    musicStatus.melody = tl.music.melody ? (tl.data.melody ? 'ready' : 'analysing') : 'idle';
+    musicStatus.bpm = tl.bpm || 0;
+    for (const kind of musicNeeds(state.layers || [])) ensureMusic(tl, kind);
   } catch (err) {
     if (state.track?.key !== track.key) return;
     sourceStatus.state = 'failed';

@@ -6,7 +6,7 @@
 
 import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgDataUrl } from './sprites.js';
 import { curveEnergyRaw, curveFluxRaw, smoothEnergy, layerCurve } from './analysis.js';
-import { frameIndex, sourceLevelRaw, sourceFluxRaw } from './sources.js';
+import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt } from './sources.js';
 import { previewVideoFrame } from './video.js';
 
 /** Reference resolution all pixel sizes are designed for. */
@@ -951,11 +951,26 @@ const HIT_DECAY_SEC = 0.15;
  */
 function layerEnergy(frame, layer, lrt) {
   const gains = layerCurve(layer);
-  const source = layer.react || 'mix';
   const tl = frame.sources?.timeline || null;
   const idx = tl ? frameIndex(tl, frame.sources.t) : -1;
+  let source = layer.react || 'mix';
+  if (source === 'melody' && tl) {
+    ensureMusic(tl, 'melody'); // starts Essentia once; until it's done, follow the centre
+    if (!tl.data.melody) source = 'center';
+  }
 
-  if (layer.reactMode === 'hits') {
+  // Beat: a pulse on every beat Essentia tracked, fading over part of the beat
+  if (layer.reactMode === 'beat' && tl) {
+    ensureMusic(tl, 'beats');
+    const beat = beatAt(tl, frame.sources.t);
+    if (beat) {
+      lrt.energy = Math.exp(-beat.since / Math.max(0.06, beat.period * 0.3));
+      return lrt.energy;
+    }
+    // no beats yet (analysing, or before the first beat): fall through to Hits
+  }
+
+  if (layer.reactMode === 'hits' || layer.reactMode === 'beat') {
     let flux = 0;
     let fresh = true;
     if (tl) {
