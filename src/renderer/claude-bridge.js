@@ -247,8 +247,8 @@ export function buildPrompt(mode = 'new') {
     ? 'Please REFINE my current visual layout for it (shown at the end as CURRENT LAYOUT). I am happy with it overall and only want the changes I describe.'
     : 'Please design a new visual layout for it.';
   const want = refine
-    ? '<<< Describe only what to change, e.g. "make the sprites bounce on the kick and the superscopes follow the melody" or "warmer colours, slower stars". >>>'
-    : '<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". >>>';
+    ? '<<< Describe only what to change, e.g. "make the sprites bounce on the kick and the superscopes follow the melody" or "warmer colours, slower stars". Or leave this line as it is: then research the game and retune the colours and mood to fit it. >>>'
+    : '<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". Or leave this line as it is: then research the game and decide the mood yourself. >>>';
   const refineRules = refine
     ? `
 - REFINE RULES: start from CURRENT LAYOUT and copy it into your answer. Change only what I asked for (and anything it directly requires). Keep every other layer, field, value, colour, position, sprite and the layer order exactly as they are.
@@ -256,6 +256,9 @@ export function buildPrompt(mode = 'new') {
 - Do not remove layers unless I asked. Leave "settings" and "credits" out unless I asked to change them.
 - After the JSON block, list every change you made as "Layer name: field old → new".`
     : '';
+  const moodRule = refine
+    ? 'If WHAT I WANT above still shows the <<< … >>> placeholder, do not ask me: research the game as described below and retune only colours, glow and mood-related values to fit it, keeping the layout itself.'
+    : 'If WHAT I WANT above still shows the <<< … >>> placeholder, do not ask me: research the game and decide the mood yourself.';
   const layoutHeading = refine ? 'CURRENT LAYOUT (start from this one):' : 'CURRENT LAYOUT (example of the format):';
   return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). ${intro}
 
@@ -267,6 +270,7 @@ ${songAnalysisBlock()}
 HOW TO ANSWER:
 - Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.
 - Keep "app": "sid-paula-studio" and "version": 1.${refineRules}
+- MOOD: ${moodRule} If you can search the web, look up the game (Wikipedia, MobyGames, Lemon64, Lemon Amiga, reviews) for its genre, setting, story and atmosphere, and look for its title screen and in-game screenshots to take colours from. If I attached a screenshot to this chat, use its colours first. My own words in WHAT I WANT always come first. In your explanation, say briefly what you based the mood and colours on (e.g. "MobyGames description: underwater exploration; title screen is deep blue with orange text"), and say so if you could not actually see any image.
 - "layers" is drawn bottom first (the first layer is the background). You may change, add, remove and reorder layers, but use only the layer types and fields listed in the reference. Leave out "id".
 - The frame is 16:9. x/y/w/h are fractions of the frame (0..1).
 - Colors are "#rrggbb".
