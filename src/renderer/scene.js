@@ -176,6 +176,98 @@ function advanceTravel(lrt, layer, f, energy) {
   return lrt.travel;
 }
 
+/** Default depth curve: back colour at the horizon blending evenly into the front colour. */
+export const DEFAULT_DEPTH_CURVE = [0, 0.25, 0.5, 0.75, 1];
+
+/** Value of a depth curve (evenly spaced points, 0..1 each) at depth p (0 = horizon, 1 = front). */
+export function depthCurveAt(curve, p) {
+  const pts = Array.isArray(curve) && curve.length >= 2 ? curve : DEFAULT_DEPTH_CURVE;
+  const x = Math.max(0, Math.min(1, p)) * (pts.length - 1);
+  const i = Math.min(pts.length - 2, Math.floor(x));
+  const k = x - i;
+  const v = (Number(pts[i]) || 0) * (1 - k) + (Number(pts[i + 1]) || 0) * k;
+  return Math.max(0, Math.min(1, v));
+}
+
+/** Grid colour at depth p (0 = horizon, 1 = front): one colour, or back → front through the curve. */
+function gridColorAt(layer, p) {
+  const front = layer.accent || '#38f2ff';
+  if (!layer.gridDepthColors) return front;
+  return mixHex(layer.accent2 || '#ff47b8', front, depthCurveAt(layer.depthCurve, p));
+}
+
+/**
+ * Perspective floor grid. The lines are drawn as a mask in an off-screen buffer, then either
+ * coloured (normal) or punched out of a solid floor (inverted), coloured by depth and faded
+ * towards the horizon. The buffer covers the floor: from the horizon to the bottom of the box.
+ */
+function drawFloorGrid(ctx, rc, layer, W, H, t, energy, lrt, baseAlpha, horizonY, floorH) {
+  const bw = Math.max(1, Math.ceil(W));
+  const bh = Math.max(1, Math.ceil(floorH));
+  if (!lrt.grid || lrt.grid.canvas.width !== bw || lrt.grid.canvas.height !== bh) {
+    const canvas = new OffscreenCanvas(bw, bh);
+    lrt.grid = { canvas, ctx: canvas.getContext('2d') };
+  }
+  const g = lrt.grid.ctx;
+  g.globalCompositeOperation = 'source-over';
+  g.globalAlpha = 1;
+  g.clearRect(0, 0, bw, bh);
+
+  const invert = Boolean(layer.gridInvert);
+  const fade = Math.max(0, Math.min(1, Number(layer.gridFade ?? 0.85)));
+  const rows = Math.max(2, Math.min(60, Math.round(Number(layer.gridRows) || 14)));
+  const cols = Math.max(2, Math.min(64, Math.round(Number(layer.gridCols) || 16)));
+  const lineWidth = Math.max(0.5, Number(layer.gridWidth ?? 1.4)) * rc.scale;
+  const scroll = (t * Number(layer.gridSpeed ?? 0.9)) % 1;
+  const cx = bw / 2;
+
+  // 1. Line mask: rows scrolling towards the viewer + columns converging on the horizon
+  g.strokeStyle = '#ffffff';
+  g.lineWidth = lineWidth;
+  g.beginPath();
+  for (let i = 0; i < rows; i++) {
+    const p = (i + ((scroll % 1) + 1) % 1) / rows; // 0 = horizon, 1 = front
+    const y = Math.pow(p, 1.9) * floorH;
+    g.moveTo(0, y);
+    g.lineTo(bw, y);
+  }
+  // Spacing scales with the column count; at 16 columns this matches the original look
+  const topStep = (W * 0.48) / cols;
+  const bottomStep = (W * 2.56) / cols;
+  for (let i = -cols; i <= cols; i++) {
+    g.moveTo(cx + i * topStep, 0);
+    g.lineTo(cx + i * bottomStep, floorH);
+  }
+  g.stroke();
+
+  // 2. Colour: tint the lines, or fill the floor everywhere except the lines
+  const colorGrad = g.createLinearGradient(0, 0, 0, bh);
+  const alphaGrad = g.createLinearGradient(0, 0, 0, bh);
+  const STOPS = 12;
+  for (let s = 0; s <= STOPS; s++) {
+    const yFrac = s / STOPS;
+    const p = Math.pow(yFrac, 1 / 1.9); // screen height → depth (inverse of the perspective)
+    colorGrad.addColorStop(yFrac, gridColorAt(layer, p));
+    alphaGrad.addColorStop(yFrac, `rgba(0,0,0,${((1 - fade) + fade * Math.pow(p, 1.3)).toFixed(3)})`);
+  }
+  g.globalCompositeOperation = invert ? 'source-out' : 'source-in';
+  g.fillStyle = colorGrad;
+  g.fillRect(0, 0, bw, bh);
+
+  // 3. Fade towards the horizon
+  g.globalCompositeOperation = 'destination-in';
+  g.fillStyle = alphaGrad;
+  g.fillRect(0, 0, bw, bh);
+  g.globalCompositeOperation = 'source-over';
+
+  ctx.save();
+  // A solid floor needs more presence than thin lines
+  const brightness = Math.max(0, Number(layer.gridBrightness ?? 1));
+  ctx.globalAlpha = Math.min(1, baseAlpha * brightness * (invert ? 0.7 + energy * 0.3 : 0.25 + energy * 0.35));
+  ctx.drawImage(lrt.grid.canvas, -W / 2, horizonY, bw, bh);
+  ctx.restore();
+}
+
 function renderBackdrop(ctx, rc, layer, W, H, f, energy, lrt) {
   const t = f.t;
   const g = ctx.createLinearGradient(0, -H / 2, 0, H / 2);
@@ -228,38 +320,7 @@ function renderBackdrop(ctx, rc, layer, W, H, f, energy, lrt) {
   }
 
   if (hasGrid) {
-    // Perspective floor grid; lines fade out with distance
-    const fade = Math.max(0, Math.min(1, Number(layer.gridFade ?? 0.85)));
-    const gridAlpha = baseAlpha * (0.25 + energy * 0.35);
-    ctx.save();
-    ctx.lineWidth = Math.max(1, W / 900);
-
-    const rows = 14;
-    const scroll = (t * Number(layer.gridSpeed ?? 0.9)) % 1;
-    ctx.strokeStyle = accent;
-    for (let i = 0; i < rows; i++) {
-      const p = (i + scroll) / rows; // 0 = horizon, 1 = front
-      const py = horizonY + Math.pow(p, 1.9) * floorH;
-      ctx.globalAlpha = gridAlpha * ((1 - fade) + fade * Math.pow(p, 1.3));
-      ctx.beginPath();
-      ctx.moveTo(-W / 2, py);
-      ctx.lineTo(W / 2, py);
-      ctx.stroke();
-    }
-
-    const colGrad = ctx.createLinearGradient(0, horizonY, 0, horizonY + floorH);
-    colGrad.addColorStop(0, withAlpha(accent, 1 - fade));
-    colGrad.addColorStop(1, withAlpha(accent, 1));
-    ctx.strokeStyle = colGrad;
-    ctx.globalAlpha = gridAlpha;
-    const cols = 16;
-    for (let i = -cols; i <= cols; i++) {
-      ctx.beginPath();
-      ctx.moveTo(i * W * 0.03, horizonY);
-      ctx.lineTo(i * W * 0.16, horizonY + floorH);
-      ctx.stroke();
-    }
-    ctx.restore();
+    drawFloorGrid(ctx, rc, layer, W, H, t, energy, lrt, baseAlpha, horizonY, floorH);
 
     // Horizon haze hides where the grid converges and adds depth
     const haze = Math.max(0, Math.min(1, Number(layer.haze ?? 0.7)));
@@ -1042,6 +1103,11 @@ function renderSongCredits(ctx, rc, layer, W, H, f) {
 // and drawn underneath, then the sharp layer on top. One cheap blur per layer.
 // ---------------------------------------------------------------------------
 
+/** The glow's colour: the layer's own glowColor, or automatically its main colour. */
+export function glowColorFor(layer) {
+  return layer.glowColor || layer.colorA || layer.accent || layer.frameColor || '#38f2ff';
+}
+
 /** Glow radius in output pixels (same meaning as the old shadowBlur value). */
 function layerGlowPx(layer, energy, resScale) {
   const glow = Number(layer.glow) || 0;
@@ -1187,7 +1253,7 @@ export function renderScene(ctx, runtime, scene, frame) {
     if (useGlow) {
       compositeWithGlow(ctx, runtime, {
         glowPx,
-        color: layer.colorA || layer.accent || layer.frameColor || '#38f2ff',
+        color: glowColorFor(layer),
         opacity,
         blend
       });

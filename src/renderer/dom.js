@@ -65,6 +65,8 @@ export const el = {
   inspHop: $('inspHop'),
   inspGlow: $('inspGlow'),
   inspTilt: $('inspTilt'),
+  inspGlowColor: $('inspGlowColor'),
+  inspGlowAuto: $('inspGlowAuto'),
   valX: $('valX'),
   valY: $('valY'),
   valW: $('valW'),

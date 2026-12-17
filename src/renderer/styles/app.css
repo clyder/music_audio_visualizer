@@ -1054,3 +1054,7 @@ input[type="color"] {
   font-size: 11px;
   padding: 5px 6px;
 }
+
+.glow-color-row input[type="color"]:disabled {
+  opacity: 0.4;
+}

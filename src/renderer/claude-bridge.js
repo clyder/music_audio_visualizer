@@ -32,6 +32,7 @@ const COMMON_FIELDS = {
   scaleReact: { kind: 'number', min: 0, max: 1.2, doc: 'grows with the music (0 = no pulse)' },
   hop: { kind: 'number', min: 0, max: 120, doc: 'jumps up with the music, pixels at 720p' },
   glow: { kind: 'number', min: 0, max: 60, doc: 'glow radius with the music, pixels at 720p' },
+  glowColor: { kind: 'color', doc: 'glow color (leave out for automatic: the layer\'s main color)' },
   tilt: { kind: 'number', min: -45, max: 45, doc: 'wobble angle with the music, degrees' }
 };
 
@@ -41,7 +42,15 @@ const TYPE_FIELDS = {
     style: { kind: 'enum', values: ['copper-grid', 'copper-bars', 'synth-grid', 'stars-only'], doc: 'background style' },
     colorA: { kind: 'color', doc: 'sky top color' },
     colorB: { kind: 'color', doc: 'sky bottom color' },
-    accent: { kind: 'color', doc: 'grid and copper bar color' },
+    accent: { kind: 'color', doc: 'grid and copper bar color (the FRONT grid color when gridDepthColors is true)' },
+    gridDepthColors: { kind: 'bool', doc: 'true = the grid blends from accent2 at the horizon to accent at the front' },
+    accent2: { kind: 'color', doc: 'BACK grid color (with gridDepthColors)' },
+    depthCurve: { kind: 'depthcurve', doc: '5 numbers 0..1 from the horizon to the front: how much of the front color is used at that depth (default [0, 0.25, 0.5, 0.75, 1])' },
+    gridBrightness: { kind: 'number', min: 0.2, max: 3, doc: 'grid strength (1 = normal; raise it for bright, solid lines)' },
+    gridWidth: { kind: 'number', min: 0.5, max: 8, doc: 'grid line width, pixels at 720p' },
+    gridCols: { kind: 'int', min: 2, max: 64, doc: 'grid columns (density across)' },
+    gridRows: { kind: 'int', min: 2, max: 60, doc: 'grid rows (density in depth)' },
+    gridInvert: { kind: 'bool', doc: 'true = a solid floor with holes where the grid lines are' },
     gridSpeed: { kind: 'number', min: 0, max: 3, doc: 'floor grid scroll speed' },
     gridFade: { kind: 'number', min: 0, max: 1, doc: 'how much far grid lines fade out' },
     haze: { kind: 'number', min: 0, max: 1, doc: 'horizon haze strength' },
@@ -184,6 +193,7 @@ function describeField(name, spec) {
   else if (spec.kind === 'bool') range = 'true | false';
   else if (spec.kind === 'curve') range = `array of ${CURVE_FREQS.length} numbers`;
   else if (spec.kind === 'pixelart') range = 'object';
+  else if (spec.kind === 'depthcurve') range = 'array of 5 numbers';
   else if (spec.kind === 'svgframes') range = 'array of strings';
   else range = 'string';
   return `  - ${name}: ${range} — ${spec.doc}`;
@@ -352,6 +362,12 @@ function checkValue(spec, value, layer) {
       const gains = value.map((g) => Math.min(CURVE_MAX_GAIN, Math.max(0, Number(g) || 0)));
       const changed = gains.some((g, k) => g !== Number(value[k]));
       return { value: gains, note: changed ? `values limited to 0..${CURVE_MAX_GAIN}` : null };
+    }
+    case 'depthcurve': {
+      if (!Array.isArray(value) || value.length !== 5) return { drop: true, note: 'needs 5 numbers' };
+      const pts = value.map((v) => Math.min(1, Math.max(0, Number(v) || 0)));
+      const changed = pts.some((v, k) => v !== Number(value[k]));
+      return { value: pts, note: changed ? 'values limited to 0..1' : null };
     }
     case 'pixelart':
       return checkPixelArt(value);

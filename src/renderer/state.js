@@ -116,7 +116,9 @@ const LAYER_DEFAULTS = {
     opacity: 1, blend: 'source-over',
     style: 'copper-grid', colorA: '#0b1026', colorB: '#1b1140', accent: '#38f2ff',
     stars: 160, starSpeed: 0.08, starReact: 1, twinkle: 0.35, starColor: '#ffffff',
-    gridSpeed: 0.9, gridFade: 0.85, haze: 0.7, hazeColor: '#3a2a6e'
+    gridSpeed: 0.9, gridFade: 0.85, haze: 0.7, hazeColor: '#3a2a6e',
+    gridWidth: 1.4, gridCols: 16, gridRows: 14, gridInvert: false, gridBrightness: 1,
+    gridDepthColors: false, accent2: '#ff47b8', depthCurve: [0, 0.25, 0.5, 0.75, 1]
   },
   starfield: {
     name: 'Starfield',

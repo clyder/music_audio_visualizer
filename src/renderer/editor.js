@@ -2,7 +2,7 @@
 
 import { state, makeLayer, newLayerId, getSelectedLayer, SUPERSCOPE_PRESETS } from './state.js';
 import { PIXEL_SPRITE_DEFS, pixelArtFrames, normalizeSvg } from './sprites.js';
-import { compileScopeFormula } from './scene.js';
+import { compileScopeFormula, glowColorFor, depthCurveAt, DEFAULT_DEPTH_CURVE } from './scene.js';
 import { el, setStatus, escapeHtml, emit } from './dom.js';
 import { loadTrack } from './audio-engine.js';
 import { initCurveEditor, refreshCurveEditor, curveLabel } from './curve-editor.js';
@@ -289,6 +289,104 @@ function addNote(container, text) {
   container.appendChild(wrap);
 }
 
+/**
+ * Small graph for the floor grid's depth colours. X: depth from the horizon (left) to the front
+ * (right). Y: how much of the front colour is used (bottom = back colour, top = front colour).
+ * Drag points up/down (or across to paint); double-click resets to a straight blend.
+ * A colour strip under the graph previews the result.
+ */
+function makeDepthCurve(layer) {
+  const W = 560;
+  const H = 210;
+  const PAD = { l: 14, r: 14, t: 12, b: 52 };
+  const plotW = W - PAD.l - PAD.r;
+  const plotH = H - PAD.t - PAD.b;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  canvas.className = 'curve-graph';
+  canvas.style.aspectRatio = `${W} / ${H}`;
+  canvas.title = 'Left = far (horizon), right = near (front). Up = front color, down = back color. Drag points; double-click to reset.';
+  const g = canvas.getContext('2d');
+  if (!Array.isArray(layer.depthCurve) || layer.depthCurve.length !== DEFAULT_DEPTH_CURVE.length) {
+    layer.depthCurve = [...DEFAULT_DEPTH_CURVE];
+  }
+  const n = layer.depthCurve.length;
+  const xOf = (i) => PAD.l + (i / (n - 1)) * plotW;
+  const yOf = (v) => PAD.t + (1 - v) * plotH;
+
+  function redraw() {
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = '#070a12';
+    g.fillRect(PAD.l, PAD.t, plotW, plotH);
+    g.strokeStyle = 'rgba(164, 177, 212, 0.2)';
+    g.setLineDash([4, 4]);
+    g.beginPath();
+    g.moveTo(PAD.l, yOf(0.5));
+    g.lineTo(PAD.l + plotW, yOf(0.5));
+    g.stroke();
+    g.setLineDash([]);
+    // curve
+    g.beginPath();
+    for (let x = 0; x <= plotW; x += 2) {
+      const y = yOf(depthCurveAt(layer.depthCurve, x / plotW));
+      if (x === 0) g.moveTo(PAD.l + x, y); else g.lineTo(PAD.l + x, y);
+    }
+    g.strokeStyle = '#ff47b8';
+    g.lineWidth = 2.5;
+    g.stroke();
+    layer.depthCurve.forEach((v, i) => {
+      g.beginPath();
+      g.arc(xOf(i), yOf(v), 7, 0, Math.PI * 2);
+      g.fillStyle = '#ffb838';
+      g.fill();
+    });
+    // colour strip preview: horizon → front
+    const front = layer.accent || '#38f2ff';
+    const back = layer.accent2 || '#ff47b8';
+    for (let x = 0; x < plotW; x += 2) {
+      const k = depthCurveAt(layer.depthCurve, x / plotW);
+      g.fillStyle = mixColors(back, front, k);
+      g.fillRect(PAD.l + x, H - 34, 2, 18);
+    }
+    g.fillStyle = '#6e7da6';
+    g.font = '15px Consolas, monospace';
+    g.textBaseline = 'top';
+    g.textAlign = 'left';
+    g.fillText('far (horizon)', PAD.l, H - 14);
+    g.textAlign = 'right';
+    g.fillText('near (front)', PAD.l + plotW, H - 14);
+  }
+
+  let dragging = false;
+  const point = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
+  };
+  const nearest = (x) => Math.max(0, Math.min(n - 1, Math.round(((x - PAD.l) / plotW) * (n - 1))));
+  const paint = (e) => {
+    const p = point(e);
+    const v = Math.max(0, Math.min(1, 1 - (p.y - PAD.t) / plotH));
+    layer.depthCurve = [...layer.depthCurve];
+    layer.depthCurve[nearest(p.x)] = Math.round(v * 100) / 100;
+    redraw();
+  };
+  canvas.addEventListener('pointerdown', (e) => { dragging = true; canvas.setPointerCapture(e.pointerId); paint(e); });
+  canvas.addEventListener('pointermove', (e) => { if (dragging) paint(e); });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('dblclick', () => { layer.depthCurve = [...DEFAULT_DEPTH_CURVE]; redraw(); });
+  redraw();
+  return { element: canvas, redraw };
+}
+
+/** Mix two '#rrggbb' colours (k = 0 → a, 1 → b). */
+function mixColors(a, b, k) {
+  const pa = parseInt(String(a).slice(1), 16);
+  const pb = parseInt(String(b).slice(1), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - k) + ((pb >> sh) & 255) * k);
+  return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
+}
+
 /** File-name friendly version of a layer name. */
 function fileSlug(text) {
   return String(text || 'sprite')
@@ -446,6 +544,9 @@ export function renderInspector() {
   el.valGlow.textContent = `${layer.glow}px`;
   el.inspTilt.value = layer.tilt;
   el.valTilt.textContent = `${layer.tilt}°`;
+  el.inspGlowAuto.checked = !layer.glowColor;
+  el.inspGlowColor.value = glowColorFor(layer);
+  el.inspGlowColor.disabled = !layer.glowColor;
 
   const container = el.inspTypeSpecificFields;
   container.innerHTML = '';
@@ -459,7 +560,32 @@ export function renderInspector() {
     ], layer.style, (v) => { layer.style = v; }), true);
     addField(container, 'Top Color', makeColor(layer.colorA, (v) => { layer.colorA = v; }));
     addField(container, 'Bottom Color', makeColor(layer.colorB, (v) => { layer.colorB = v; }));
-    addField(container, 'Grid Accent', makeColor(layer.accent, (v) => { layer.accent = v; }));
+    const depthChk = document.createElement('input');
+    depthChk.type = 'checkbox';
+    depthChk.checked = Boolean(layer.gridDepthColors);
+    depthChk.onchange = () => { layer.gridDepthColors = depthChk.checked; renderInspector(); };
+    const accentRow = document.createElement('div');
+    accentRow.className = 'layout-row';
+    const depthLabel = document.createElement('label');
+    depthLabel.className = 'batch-check';
+    depthLabel.append(depthChk, ' Depth colors');
+    accentRow.append(makeColor(layer.accent, (v) => { layer.accent = v; depthCurveWidget?.redraw(); }), depthLabel);
+    addField(container, layer.gridDepthColors ? 'Grid Color (front)' : 'Grid Accent', accentRow, true);
+    let depthCurveWidget = null;
+    if (layer.gridDepthColors) {
+      addField(container, 'Grid Color (back)', makeColor(layer.accent2 || '#ff47b8', (v) => { layer.accent2 = v; depthCurveWidget?.redraw(); }));
+      depthCurveWidget = makeDepthCurve(layer);
+      addField(container, 'Front ↔ back blend by depth', depthCurveWidget.element, true);
+    }
+    addField(container, 'Grid Brightness', makeRange(0.2, 3, 0.05, layer.gridBrightness ?? 1, (v) => { layer.gridBrightness = v; }));
+    addField(container, 'Line Width', makeRange(0.5, 8, 0.1, layer.gridWidth ?? 1.4, (v) => { layer.gridWidth = v; }));
+    addField(container, 'Columns (across)', makeRange(2, 64, 1, layer.gridCols ?? 16, (v) => { layer.gridCols = v; }));
+    addField(container, 'Rows (in depth)', makeRange(2, 60, 1, layer.gridRows ?? 14, (v) => { layer.gridRows = v; }));
+    const invertChk = document.createElement('input');
+    invertChk.type = 'checkbox';
+    invertChk.checked = Boolean(layer.gridInvert);
+    invertChk.onchange = () => { layer.gridInvert = invertChk.checked; };
+    addField(container, 'Invert (solid floor, holes)', invertChk);
     addField(container, 'Grid Speed', makeRange(0, 3, 0.05, layer.gridSpeed ?? 0.9, (v) => { layer.gridSpeed = v; }));
     addField(container, 'Grid Distance Fade', makeRange(0, 1, 0.05, layer.gridFade ?? 0.85, (v) => { layer.gridFade = v; }));
     addField(container, 'Horizon Haze', makeRange(0, 1, 0.05, layer.haze ?? 0.7, (v) => { layer.haze = v; }));
@@ -772,6 +898,13 @@ function wireInspector() {
 
   initCurveEditor(() => renderLayerList());
   el.inspBlend.addEventListener('change', () => withSelected((l) => { l.blend = el.inspBlend.value; }));
+  el.inspGlowColor.addEventListener('input', () => withSelected((l) => { l.glowColor = el.inspGlowColor.value; }));
+  el.inspGlowAuto.addEventListener('change', () => withSelected((l) => {
+    // Auto clears the custom colour; unticking starts from the colour the glow has now
+    l.glowColor = el.inspGlowAuto.checked ? '' : glowColorFor(l);
+    el.inspGlowColor.disabled = el.inspGlowAuto.checked;
+    el.inspGlowColor.value = glowColorFor(l);
+  }));
 
   el.btnDupLayer.addEventListener('click', () => withSelected((l) => {
     addLayer({
