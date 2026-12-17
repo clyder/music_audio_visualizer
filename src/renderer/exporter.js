@@ -196,6 +196,93 @@ export function describeSettings(settings = state.exportSettings) {
 }
 
 /**
+ * Antialiasing resolve on the GPU: averages each ss×ss block of the big supersampled canvas
+ * into one output pixel (an exact box filter) and reads the result back as RGBA rows, top row
+ * first. About twice as fast as drawImage with imageSmoothingQuality 'high' plus getImageData,
+ * and more accurate. Returns null if WebGL2 is unavailable, so the caller can fall back.
+ */
+export function createBoxResolver(width, height, ss) {
+  const glCanvas = document.createElement('canvas');
+  glCanvas.width = width;
+  glCanvas.height = height;
+  const gl = glCanvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance'
+  });
+  if (!gl) return null;
+
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  };
+  let program;
+  try {
+    program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, `#version 300 es
+      void main() {
+        vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+        gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+      }`));
+    // Output row j (readPixels row j, counted from the bottom of the GL framebuffer) takes
+    // source rows j*ss… counted from the top of the canvas, so readPixels returns the image
+    // top row first, as the encoder expects.
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, `#version 300 es
+      precision highp float;
+      uniform sampler2D src;
+      uniform int ss;
+      out vec4 o;
+      void main() {
+        ivec2 base = ivec2(gl_FragCoord.xy) * ss;
+        vec3 acc = vec3(0.0);
+        for (int y = 0; y < 4; y++) { if (y >= ss) break;
+          for (int x = 0; x < 4; x++) { if (x >= ss) break;
+            acc += texelFetch(src, base + ivec2(x, y), 0).rgb; } }
+        o = vec4(acc / float(ss * ss), 1.0);
+      }`));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  } catch (err) {
+    console.warn('GPU antialiasing unavailable, using canvas scaling:', err);
+    return null;
+  }
+
+  gl.useProgram(program);
+  gl.uniform1i(gl.getUniformLocation(program, 'src'), 0);
+  gl.uniform1i(gl.getUniformLocation(program, 'ss'), ss);
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+  gl.viewport(0, 0, width, height);
+  const out = new Uint8Array(width * height * 4);
+
+  return {
+    /** Downscale `bigCanvas` and return its pixels (RGBA, top row first). Reuses one buffer. */
+    resolve(bigCanvas) {
+      if (gl.isContextLost()) throw new Error('The graphics card reset during export (WebGL context lost).');
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bigCanvas);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      return out;
+    },
+    dispose() {
+      gl.deleteTexture(tex);
+      gl.deleteProgram(program);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  };
+}
+
+/**
  * Render one track to a video file in media/exports. No UI of its own: progress is reported
  * through `onProgress({ fraction, text, stats, spec })`. Set `job.cancelled = true` to abort
  * (throws ExportCancelled). On any failure the partial file is deleted.
@@ -220,6 +307,7 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
   let fileHandle = null;
   let output = null;
   const clipReaders = [];
+  let resolver = null;
   const startedAt = performance.now();
 
   try {
@@ -304,16 +392,22 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
     // CPU rendering after the first few readbacks (~8 ms vs ~70 ms per 1080p frame).
     const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: false });
 
-    // Antialiasing: render the scene ss× larger, then scale down with high-quality filtering
+    // Antialiasing: render the scene ss× larger, then average each ss×ss block on the GPU
+    // (falls back to high-quality canvas scaling if WebGL2 is unavailable)
     let renderCtx = ctx;
     if (ss > 1) {
       const big = document.createElement('canvas');
       big.width = width * ss;
       big.height = height * ss;
       renderCtx = big.getContext('2d', { alpha: false, willReadFrequently: false });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+      resolver = createBoxResolver(width, height, ss);
+      if (!resolver) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+      }
     }
+    // What the progress preview shows: the frame canvas, or the big one when the GPU resolves
+    const previewSource = resolver ? renderCtx.canvas : canvas;
 
     const videoSource = new VideoSampleSource({
       codec: codecs.video,
@@ -339,7 +433,7 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
     const analyzer = new BufferAnalyzer(audioBuffer);
     const runtime = createRuntime();
     // Per-stage timings, inspectable from DevTools as window.__exportPerf
-    const perf = { frames: 0, audio: 0, render: 0, video: 0, codecs };
+    const perf = { gpuResolve: !!resolver, frames: 0, audio: 0, render: 0, downscale: 0, readback: 0, video: 0, codecs };
     window.__exportPerf = perf;
     const dt = 1 / fps;
     const sampleRate = audioBuffer.sampleRate;
@@ -373,9 +467,19 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
         t, dt, analysis, isExport: true, videoFrames,
         sources: sourceTimeline ? { timeline: sourceTimeline, t } : null
       });
-      if (ss > 1) ctx.drawImage(renderCtx.canvas, 0, 0, width, height);
-      const pixels = ctx.getImageData(0, 0, width, height).data;
       perf.render += performance.now() - mark;
+      mark = performance.now();
+      let pixels;
+      if (resolver) {
+        pixels = resolver.resolve(renderCtx.canvas); // waits for the GPU to finish
+        perf.readback += performance.now() - mark;
+      } else {
+        if (ss > 1) ctx.drawImage(renderCtx.canvas, 0, 0, width, height);
+        perf.downscale += performance.now() - mark;
+        mark = performance.now();
+        pixels = ctx.getImageData(0, 0, width, height).data; // waits for the GPU to finish
+        perf.readback += performance.now() - mark;
+      }
       mark = performance.now();
       const sample = new VideoSample(pixels, {
         format: 'RGBX',
@@ -405,7 +509,7 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
           stats: `${formatTime(t)} / ${formatTime(duration)} • ${speed.toFixed(1)}× realtime • ~${formatTime(eta)} left`,
           speed
         });
-        previewCtx.drawImage(canvas, 0, 0, el.canvas.width, el.canvas.height);
+        previewCtx.drawImage(previewSource, 0, 0, el.canvas.width, el.canvas.height);
         await yieldToUI();
       }
     }
@@ -430,6 +534,7 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
     throw err;
   } finally {
     for (const { reader } of clipReaders) await reader.close();
+    resolver?.dispose();
   }
 }
 
