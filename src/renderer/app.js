@@ -13,6 +13,7 @@ import { initLayouts } from './layouts.js';
 import { initExporter } from './exporter.js';
 import { initBatch } from './batch.js';
 import { initReset } from './reset.js';
+import { initSources } from './sources.js';
 import { initClaudeBridge } from './claude-bridge.js';
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,11 @@ function tick(nowMs) {
       crtScanlines: state.crtScanlines
     }
     : state;
-  renderScene(previewCtx, liveRuntime, scene, { t: previewClock, dt, analysis: liveAnalysis, isExport: false });
+  // Song analysis (percussive / harmonic / centre) while the analysed song is playing
+  const sources = fileTime !== null && state.sourceTimeline && state.sourceTrackKey === state.track?.key
+    ? { timeline: state.sourceTimeline, t: fileTime }
+    : null;
+  renderScene(previewCtx, liveRuntime, scene, { t: previewClock, dt, analysis: liveAnalysis, isExport: false, sources });
   pauseUnusedPreviewVideos(new Set(state.layers
     .filter((l) => l.visible && l.type === 'video')
     .map((l) => videoUrlFor(l, state.metadata))));
@@ -103,6 +108,7 @@ async function main() {
   initExporter();
   initBatch();
   initReset();
+  initSources();
   initClaudeBridge();
   refreshEditor();
   updateTransportUI();

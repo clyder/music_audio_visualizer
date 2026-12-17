@@ -1093,3 +1093,8 @@ input[type="color"] {
   border-color: var(--amber);
   font-weight: 700;
 }
+
+.react-row select:first-child {
+  flex: 1;
+  min-width: 0;
+}

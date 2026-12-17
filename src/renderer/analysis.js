@@ -52,7 +52,8 @@ for (let i = 0; i < FFT_SIZE; i++) {
 const re = new Float64Array(FFT_SIZE);
 const im = new Float64Array(FFT_SIZE);
 
-function fftMagnitudes(samples, out) {
+/** Blackman-windowed FFT magnitudes (|X| / N) of FFT_SIZE samples into `out` (BIN_COUNT values). */
+export function fftMagnitudes(samples, out) {
   for (let i = 0; i < FFT_SIZE; i++) {
     const j = bitReverse[i];
     re[j] = samples[i] * blackman[i];
@@ -90,6 +91,8 @@ export function createAnalysisState(sampleRate = ANALYSIS_SAMPLE_RATE) {
     magnitudes: new Float64Array(BIN_COUNT),
     smoothed: new Float64Array(BIN_COUNT),
     freqData: new Uint8Array(BIN_COUNT),
+    /** freqData of the previous analysis step, for onset ("Hits") detection */
+    prevFreqData: new Uint8Array(BIN_COUNT),
     waveData: new Uint8Array(FFT_SIZE).fill(128),
     bands: { sub: 0, lowMid: 0, highMid: 0, treble: 0, full: 0 },
     hasAudio: false
@@ -134,6 +137,7 @@ export function analyzeWindow(a, samples, dt) {
     a.waveData[i] = v < 0 ? 0 : v > 255 ? 255 : v;
   }
 
+  a.prevFreqData.set(a.freqData);
   fftMagnitudes(samples, a.magnitudes);
   const tau = Math.pow(SPECTRUM_SMOOTHING, Math.max(0, dt) * REFERENCE_HZ);
   const scale = 255 / (MAX_DB - MIN_DB);
@@ -231,6 +235,23 @@ export function curveEnergyRaw(a, gains) {
   for (let k = 1; k < BIN_COUNT; k++) if (w[k] > 0) acc += w[k] * a.freqData[k];
   const norm = acc / (sum * 255);
   return Math.min(1.5, Math.min(1, Math.pow(norm, 0.8) * 1.35) * max);
+}
+
+/**
+ * Onset strength ("flux") of the live spectrum within a curve: how much the weighted spectrum
+ * rose since the previous analysis step, 0..1. Used for Hits when no song analysis exists.
+ */
+export function curveFluxRaw(a, gains) {
+  const { w, sum } = curveWeights(gains, a.sampleRate);
+  if (sum <= 0) return 0;
+  let acc = 0;
+  for (let k = 1; k < BIN_COUNT; k++) {
+    if (w[k] > 0) {
+      const d = a.freqData[k] - a.prevFreqData[k];
+      if (d > 0) acc += w[k] * d;
+    }
+  }
+  return acc / (sum * 255);
 }
 
 /** Envelope follower (fast attack, slower release) for a layer's curve energy. */

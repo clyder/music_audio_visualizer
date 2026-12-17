@@ -261,6 +261,14 @@
               <div class="card-title"><span>Reacts To</span><span id="curveReadout" class="val"></span></div>
               <canvas id="curveGraph" class="curve-graph" width="600" height="240" title="Drag up/down to set how strongly each frequency drives this layer. Drag across to paint. Double-click a point to reset it."></canvas>
               <div id="curvePresets" class="curve-presets"></div>
+              <div class="layout-row react-row">
+                <select id="reactSource" title="Which part of the song drives this layer"></select>
+                <select id="reactMode" title="Level: follows how loud the range is. Hits: reacts to sudden hits (kicks, snares…) in the range">
+                  <option value="level">Level</option>
+                  <option value="hits">Hits</option>
+                </select>
+              </div>
+              <div id="sourceStatusNote" class="meta-note"></div>
               <div class="field-grid">
                 <div class="field">
                   <label>Scale <span id="valScaleReact" class="val"></span></label>

@@ -5,7 +5,8 @@
 // reaction. Drag a point up/down, drag across to paint, double-click a point to reset to 1×.
 
 import { getSelectedLayer, state } from './state.js';
-import { el } from './dom.js';
+import { el, on } from './dom.js';
+import { SOURCES, BAND_FREQS, sourceStatus, frameIndex } from './sources.js';
 import {
   CURVE_FREQS, CURVE_MAX_GAIN, CURVE_PRESETS, layerCurve, curveGainAt, BIN_COUNT, FFT_SIZE
 } from './analysis.js';
@@ -70,8 +71,24 @@ export function curveLabel(layer) {
   return CURVE_PRESETS[layer.band]?.label || 'Custom';
 }
 
+function updateSourceNote() {
+  const layer = getSelectedLayer();
+  const usesSource = layer && layer.react && layer.react !== 'mix';
+  const s = sourceStatus.state;
+  el.sourceStatusNote.textContent =
+    s === 'analysing' ? `Analysing song… ${Math.round(sourceStatus.progress * 100)}% (full mix is used until it's done)`
+      : s === 'ready' ? (usesSource ? '✓ Song analysed — this layer follows its chosen part.' : '✓ Song analysed — Percussive / Harmonic / Center are available.')
+        : s === 'failed' ? `Song analysis failed: ${sourceStatus.error}`
+          : usesSource ? 'No song loaded: the full mix is used.' : '';
+}
+
 export function refreshCurveEditor() {
   const layer = getSelectedLayer();
+  if (layer) {
+    el.reactSource.value = layer.react || 'mix';
+    el.reactMode.value = layer.reactMode || 'level';
+  }
+  updateSourceNote();
   for (const btn of el.curvePresets.querySelectorAll('button')) {
     btn.classList.toggle('active', Boolean(layer) && layer.band === btn.dataset.preset);
   }
@@ -91,9 +108,31 @@ function draw() {
   g.fillStyle = '#070a12';
   g.fillRect(PAD.left, PAD.top, plotW, plotH);
 
-  // Live spectrum (dim) and the part of it this layer listens to (bright)
+  // Spectrum (dim) and the part of it this layer listens to (bright): the chosen source from
+  // the song analysis while the song plays, otherwise the live full mix
   const a = state.live?.analysis;
-  if (a) {
+  const tl = state.sourceTimeline;
+  const source = layer.react || 'mix';
+  const audio = document.getElementById('audioElement');
+  if (tl && source !== 'mix' && state.sourceTrackKey === state.track?.key && !audio.paused) {
+    const data = tl.data[source];
+    const off = frameIndex(tl, audio.currentTime) * tl.bands;
+    const step = 3;
+    let b = 0;
+    for (let x = PAD.left; x < PAD.left + plotW; x += step) {
+      const f = fOf(x + step / 2);
+      while (b < BAND_FREQS.length - 1 && BAND_FREQS[b + 1] <= f) b++;
+      const v = f < BAND_FREQS[0] || f > 18000 ? 0 : data[off + b] / 255;
+      const h = v * plotH;
+      g.fillStyle = 'rgba(255, 184, 56, 0.3)';
+      g.fillRect(x, bottom - h, step - 1, h);
+      const w = Math.min(1, curveGainAt(gains, f) / CURVE_MAX_GAIN * 2);
+      if (w > 0) {
+        g.fillStyle = `rgba(255, 184, 56, ${0.2 + 0.6 * w})`;
+        g.fillRect(x, bottom - h * Math.min(1, w), step - 1, h * Math.min(1, w));
+      }
+    }
+  } else if (a) {
     const step = 3;
     for (let x = PAD.left; x < PAD.left + plotW; x += step) {
       const f = fOf(x + step / 2);
@@ -167,11 +206,34 @@ function draw() {
   g.fillStyle = '#3dff9e';
   g.fillRect(meterX, bottom - meterH, 12, meterH);
 
-  el.curveReadout.textContent = `${curveLabel(layer)} • ${Math.round(energy * 100)}%`;
+  const srcLabel = source !== 'mix' ? ` • ${source}` : '';
+  const modeLabel = layer.reactMode === 'hits' ? ' • hits' : '';
+  el.curveReadout.textContent = `${curveLabel(layer)}${srcLabel}${modeLabel} • ${Math.round(energy * 100)}%`;
 }
 
 export function initCurveEditor(changed) {
   onCurveChanged = changed;
+
+  for (const [key, label] of Object.entries(SOURCES)) {
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = label;
+    el.reactSource.appendChild(opt);
+  }
+  el.reactSource.addEventListener('change', () => {
+    const layer = getSelectedLayer();
+    if (!layer) return;
+    layer.react = el.reactSource.value;
+    updateSourceNote();
+    onCurveChanged(layer);
+  });
+  el.reactMode.addEventListener('change', () => {
+    const layer = getSelectedLayer();
+    if (!layer) return;
+    layer.reactMode = el.reactMode.value;
+    onCurveChanged(layer);
+  });
+  on('sources-status', updateSourceNote);
 
   for (const [key, preset] of Object.entries(CURVE_PRESETS)) {
     const btn = document.createElement('button');

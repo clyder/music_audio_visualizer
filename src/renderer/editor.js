@@ -270,7 +270,7 @@ export function renderLayerList() {
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
     meta.innerHTML = `<div class="layer-name">${escapeHtml(layer.name)}</div>
-      <div class="layer-sub">${escapeHtml(layer.type.toUpperCase())} • ${escapeHtml(curveLabel(layer))}</div>`;
+      <div class="layer-sub">${escapeHtml(layer.type.toUpperCase())} • ${escapeHtml(curveLabel(layer))}${layer.react && layer.react !== 'mix' ? ` • ${escapeHtml(layer.react)}` : ''}${layer.reactMode === 'hits' ? ' • hits' : ''}</div>`;
 
     const upBtn = document.createElement('button');
     upBtn.className = 'icon-btn';

@@ -25,6 +25,7 @@ import { el, setStatus, formatTime, on } from './dom.js';
 import { BufferAnalyzer, ANALYSIS_SAMPLE_RATE } from './analysis.js';
 import { createRuntime, renderScene, spriteUrlsFor, videoUrlFor } from './scene.js';
 import { ClipReader, clipTime } from './video.js';
+import { timelineFor } from './sources.js';
 import { waitForImages } from './sprites.js';
 import { pausePlayback } from './audio-engine.js';
 
@@ -267,6 +268,14 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
     }
     const videoFrames = new Map();
 
+    // Song analysis for layers reacting to percussive / harmonic / centre parts (cached per song)
+    let sourceTimeline = null;
+    if (scene.layers.some((l) => l.visible && ((l.react && l.react !== 'mix') || l.reactMode === 'hits'))) {
+      onProgress({ fraction: 0, text: 'Analysing song (drums / melody / centre)…' });
+      sourceTimeline = await timelineFor(track, audioBuffer);
+      if (job.cancelled) throw new ExportCancelled();
+    }
+
     // 3. Open the output file and the muxer
     fileHandle = await fileApi.begin(exportFilenameFor(scene.metadata.trackName || track.name, settings));
     const writable = new WritableStream({
@@ -353,7 +362,10 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
       for (const { layer, reader } of clipReaders) {
         videoFrames.set(layer.id, await reader.frameAt(clipTime(layer, t, reader.duration)));
       }
-      renderScene(renderCtx, runtime, scene, { t, dt, analysis, isExport: true, videoFrames });
+      renderScene(renderCtx, runtime, scene, {
+        t, dt, analysis, isExport: true, videoFrames,
+        sources: sourceTimeline ? { timeline: sourceTimeline, t } : null
+      });
       if (ss > 1) ctx.drawImage(renderCtx.canvas, 0, 0, width, height);
       const pixels = ctx.getImageData(0, 0, width, height).data;
       perf.render += performance.now() - mark;

@@ -5,7 +5,8 @@
 // exporter each own their own runtime, so they never interfere with each other.
 
 import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgDataUrl } from './sprites.js';
-import { curveEnergyRaw, smoothEnergy, layerCurve } from './analysis.js';
+import { curveEnergyRaw, curveFluxRaw, smoothEnergy, layerCurve } from './analysis.js';
+import { frameIndex, sourceLevelRaw, sourceFluxRaw } from './sources.js';
 import { previewVideoFrame } from './video.js';
 
 /** Reference resolution all pixel sizes are designed for. */
@@ -937,6 +938,52 @@ function renderImageSprite(ctx, rc, layer, W, H, f, energy, lrt) {
   ctx.imageSmoothingEnabled = prevSmooth;
 }
 
+// ---------------------------------------------------------------------------
+// How strongly a layer reacts right now
+// ---------------------------------------------------------------------------
+const HIT_DECAY_SEC = 0.15;
+
+/**
+ * A layer's reaction, 0..1.5. "Level" follows how loud its frequency range is; "Hits" reacts
+ * to sudden rises (onsets) in that range and lets each one fade. With a song analysis, the
+ * source can be the percussive, harmonic or centre part instead of the full mix; without one
+ * (still analysing, or the synth loop) everything falls back to the full mix.
+ */
+function layerEnergy(frame, layer, lrt) {
+  const gains = layerCurve(layer);
+  const source = layer.react || 'mix';
+  const tl = frame.sources?.timeline || null;
+  const idx = tl ? frameIndex(tl, frame.sources.t) : -1;
+
+  if (layer.reactMode === 'hits') {
+    let flux = 0;
+    let fresh = true;
+    if (tl) {
+      const from = lrt.hitIdx ?? idx - 1;
+      fresh = idx > from;
+      if (fresh && idx - from < 64) flux = sourceFluxRaw(tl, source, from, idx, gains);
+      lrt.hitIdx = idx;
+    } else {
+      flux = curveFluxRaw(frame.analysis, gains);
+    }
+    if (fresh) {
+      // Adaptive threshold: only rises well above the recent average count as hits
+      const prevAvg = lrt.fluxAvg ?? flux;
+      lrt.fluxAvg = prevAvg + (flux - prevAvg) * (1 - Math.exp(-Math.max(frame.dt, 0.005) / 1.5));
+    }
+    const avg = lrt.fluxAvg ?? 0;
+    const onset = fresh ? Math.max(0, Math.min(1.3, (flux - avg * 1.4) / (avg * 2.5 + 0.015))) : 0;
+    lrt.energy = Math.max(onset, (lrt.energy || 0) * Math.exp(-frame.dt / HIT_DECAY_SEC));
+    return lrt.energy;
+  }
+
+  const raw = tl && source !== 'mix'
+    ? sourceLevelRaw(tl, source, idx, gains)
+    : curveEnergyRaw(frame.analysis, gains);
+  lrt.energy = smoothEnergy(lrt.energy || 0, raw, frame.dt);
+  return lrt.energy;
+}
+
 /** Which clip a video layer plays: its own file, or the current song's Game Video. */
 export function videoUrlFor(layer, metadata) {
   return layer.source === 'track' ? (metadata?.video1 || '') : (layer.videoUrl || '');
@@ -1290,8 +1337,7 @@ export function renderScene(ctx, runtime, scene, frame) {
     const render = RENDERERS[layer.type];
     if (!render) continue;
     const lrt = layerRuntime(runtime, layer);
-    lrt.energy = smoothEnergy(lrt.energy || 0, curveEnergyRaw(frame.analysis, layerCurve(layer)), frame.dt);
-    const energy = lrt.energy;
+    const energy = layerEnergy(frame, layer, lrt);
 
     const lw = layer.w * CW;
     const lh = layer.h * CH;
