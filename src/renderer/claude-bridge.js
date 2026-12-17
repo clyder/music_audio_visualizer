@@ -228,7 +228,9 @@ function referenceText() {
 // ---------------------------------------------------------------------------
 // Copy for Claude
 // ---------------------------------------------------------------------------
-export function buildPrompt() {
+/** mode 'new': design a fresh layout. mode 'refine': keep the current layout, change only what is asked. */
+export function buildPrompt(mode = 'new') {
+  const refine = mode === 'refine';
   const layout = serializeLayout('Claude design');
   delete layout.savedAt;
   delete layout.media; // the current song is described above
@@ -241,16 +243,30 @@ export function buildPrompt() {
   const videos = (state.media.videos || []).slice(0, 40).map((v) => `  - ${v.url}`).join('\n') || '  (none)';
   const presets = Object.entries(SUPERSCOPE_PRESETS).map(([k, p]) => `${k} (${p.label})`).join(', ');
 
-  return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). Please design a new visual layout for it.
+  const intro = refine
+    ? 'Please REFINE my current visual layout for it (shown at the end as CURRENT LAYOUT). I am happy with it overall and only want the changes I describe.'
+    : 'Please design a new visual layout for it.';
+  const want = refine
+    ? '<<< Describe only what to change, e.g. "make the sprites bounce on the kick and the superscopes follow the melody" or "warmer colours, slower stars". >>>'
+    : '<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". >>>';
+  const refineRules = refine
+    ? `
+- REFINE RULES: start from CURRENT LAYOUT and copy it into your answer. Change only what I asked for (and anything it directly requires). Keep every other layer, field, value, colour, position, sprite and the layer order exactly as they are.
+- Keep each existing layer's "name" unchanged, so the app can match your layers to mine. Give any new layer a new, unique name.
+- Do not remove layers unless I asked. Leave "settings" and "credits" out unless I asked to change them.
+- After the JSON block, list every change you made as "Layer name: field old → new".`
+    : '';
+  const layoutHeading = refine ? 'CURRENT LAYOUT (start from this one):' : 'CURRENT LAYOUT (example of the format):';
+  return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). ${intro}
 
 WHAT I WANT:
-<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". >>>
+${want}
 
 Current song: ${song}
 ${songAnalysisBlock()}
 HOW TO ANSWER:
 - Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.
-- Keep "app": "sid-paula-studio" and "version": 1.
+- Keep "app": "sid-paula-studio" and "version": 1.${refineRules}
 - "layers" is drawn bottom first (the first layer is the background). You may change, add, remove and reorder layers, but use only the layer types and fields listed in the reference. Leave out "id".
 - The frame is 16:9. x/y/w/h are fractions of the frame (0..1).
 - Colors are "#rrggbb".
@@ -271,7 +287,7 @@ Gameplay videos available in media/videos:
 ${videos}
 Export settings: res ${SETTINGS_SPEC.res.join('/')}, fps 30/60, format mp4/webm, quality youtube/high/max, aa off/2x/3x.
 
-CURRENT LAYOUT (example of the format):
+${layoutHeading}
 \`\`\`json
 ${JSON.stringify(layout, null, 2)}
 \`\`\`
@@ -285,8 +301,8 @@ function songAnalysisBlock() {
   return facts ? `\nSONG ANALYSIS (measured by the app):\n${facts}\n` : '';
 }
 
-async function copyForClaude() {
-  const text = buildPrompt();
+async function copyForClaude(mode = 'new') {
+  const text = buildPrompt(mode);
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -305,7 +321,7 @@ async function copyForClaude() {
   }
   const tl = state.sourceTimeline && state.sourceTrackKey === state.track?.key ? state.sourceTimeline : null;
   const partial = state.track && (!tl || !tl.bpm || !tl.melodyStats) ? ' (song analysis still running — copy again in a few seconds for tempo and melody)' : '';
-  setStatus(`Copied a ${Math.round(text.length / 1000)} kB prompt for Claude${partial}. Paste it into Claude chat and replace the <<< … >>> line with your idea.`);
+  setStatus(`Copied a ${Math.round(text.length / 1000)} kB ${mode === 'refine' ? 'refine ' : ''}prompt for Claude${partial}. Paste it into Claude chat and replace the <<< … >>> line with ${mode === 'refine' ? 'what to change' : 'your idea'}.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -566,6 +582,72 @@ export function sanitizeLayout(raw) {
 }
 
 // ---------------------------------------------------------------------------
+// What an import would change, compared with the current layout
+// ---------------------------------------------------------------------------
+const MAX_CHANGE_LINES = 40;
+
+function shortValue(v) {
+  if (v === undefined || v === null || v === '') return '—';
+  if (Array.isArray(v)) return `[${v.length}]`;
+  if (typeof v === 'object') return '{…}';
+  if (typeof v === 'number') return String(Math.round(v * 1000) / 1000);
+  const s = String(v);
+  return s.length > 28 ? `"${s.slice(0, 26)}…"` : typeof v === 'string' ? `"${s}"` : s;
+}
+
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Lines describing how `newLayers` (sanitized import) differ from the current layer stack. */
+export function describeChanges(newLayers, currentLayers = state.layers, settings = {}) {
+  const lines = [];
+  const used = new Set();
+  const label = (l) => `"${l.name || l.type}"`;
+  // Match by type + name first, then by position + type
+  const matches = newLayers.map((nl) => {
+    const i = currentLayers.findIndex((cl, idx) => !used.has(idx) && cl.type === nl.type && cl.name && cl.name === nl.name);
+    if (i >= 0) used.add(i);
+    return i;
+  });
+  newLayers.forEach((nl, n) => {
+    if (matches[n] >= 0) return;
+    const i = n < currentLayers.length && !used.has(n) && currentLayers[n].type === nl.type ? n : -1;
+    if (i >= 0) { used.add(i); matches[n] = i; }
+  });
+
+  newLayers.forEach((nl, n) => {
+    const i = matches[n];
+    const next = makeLayer(nl.type, nl);
+    if (i < 0) {
+      lines.push(`+ added ${nl.type} layer ${label(next)}`);
+      return;
+    }
+    const cur = currentLayers[i];
+    const keys = new Set([...Object.keys(cur), ...Object.keys(next)]);
+    const diffs = [];
+    for (const key of keys) {
+      if (key === 'id' || sameValue(cur[key], next[key])) continue;
+      diffs.push(Array.isArray(cur[key]) || Array.isArray(next[key]) ? `${key} changed` : `${key} ${shortValue(cur[key])} → ${shortValue(next[key])}`);
+    }
+    if (diffs.length) lines.push(`~ ${label(cur)}: ${diffs.slice(0, 6).join(', ')}${diffs.length > 6 ? ` (+${diffs.length - 6} more)` : ''}`);
+  });
+  currentLayers.forEach((cl, i) => {
+    if (!used.has(i)) lines.push(`− removed layer ${label(cl)}`);
+  });
+  const order = matches.filter((i) => i >= 0);
+  if (order.some((v, k) => k > 0 && v < order[k - 1])) lines.push('~ layer order changed');
+  if (typeof settings.crtScanlines === 'boolean' && settings.crtScanlines !== state.crtScanlines) lines.push(`~ CRT scanlines ${settings.crtScanlines ? 'on' : 'off'}`);
+  for (const [key, value] of Object.entries(settings.export || {})) {
+    if (state.exportSettings[key] !== value) lines.push(`~ export ${key} ${shortValue(state.exportSettings[key])} → ${shortValue(value)}`);
+  }
+  if (lines.length > MAX_CHANGE_LINES) {
+    const extra = lines.length - MAX_CHANGE_LINES;
+    lines.length = MAX_CHANGE_LINES;
+    lines.push(`… and ${extra} more`);
+  }
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
 // Import dialog
 // ---------------------------------------------------------------------------
 const ui = {};
@@ -581,6 +663,31 @@ function openImport() {
   ui.apply.disabled = false;
   ui.modal.classList.remove('hidden');
   ui.text.focus();
+}
+
+let previewTimer = 0;
+
+/** While pasting: show what Apply would change, without changing anything yet. */
+function previewImport() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    if (!ui.text.value.trim()) {
+      ui.report.classList.add('hidden');
+      return;
+    }
+    let result;
+    try {
+      result = sanitizeLayout(extractJson(ui.text.value));
+    } catch (err) {
+      showReport([`✗ ${err.message}`], false);
+      return;
+    }
+    const changes = describeChanges(result.layout.layers, state.layers, result.layout.settings);
+    showReport([
+      changes.length ? `Apply will make ${changes.length} change(s):` : '✓ Same layers and values as now: Apply changes nothing in the layers.',
+      ...changes
+    ], true);
+  }, 300);
 }
 
 function closeImport() {
@@ -652,6 +759,7 @@ function applyImport() {
     return;
   }
 
+  const changes = describeChanges(result.layout.layers, state.layers, result.layout.settings);
   undoSnapshot = {
     layout: serializeLayout('undo'),
     metadata: { ...state.metadata }
@@ -660,6 +768,8 @@ function applyImport() {
   if (result.credits) applyCredits(result.credits);
 
   const summary = [`✓ Applied ${result.layout.layers.length} layers${result.credits ? ' and the song credits' : ''}${result.layout.settings.export ? ' and export settings' : ''}.`, ...result.info];
+  if (changes.length) summary.push(`Changes (${changes.length}):`, ...changes);
+  else summary.push('✓ The layers are the same as before.');
   if (result.report.length === 0) summary.push('✓ Every value was valid.');
   else summary.push(`${result.report.length} value(s) fixed or ignored:`, ...result.report);
   showReport(summary, true);
@@ -685,7 +795,9 @@ export function initClaudeBridge() {
   })) {
     ui[key] = document.getElementById(id);
   }
-  document.getElementById('btnCopyForClaude').addEventListener('click', copyForClaude);
+  document.getElementById('btnCopyForClaude').addEventListener('click', () => copyForClaude('new'));
+  document.getElementById('btnRefineWithClaude').addEventListener('click', () => copyForClaude('refine'));
+  ui.text.addEventListener('input', previewImport);
   document.getElementById('btnImportFromClaude').addEventListener('click', openImport);
   ui.apply.addEventListener('click', applyImport);
   ui.undo.addEventListener('click', undoImport);

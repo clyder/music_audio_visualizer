@@ -95,7 +95,10 @@
               <button id="btnLayoutSave" class="accent-cyan" title="Save the current layers and settings">Save</button>
             </div>
             <div class="layout-row">
-              <button id="btnCopyForClaude" class="claude-btn" title="Copy a prompt with this layout and a field reference, to paste into Claude chat">📋 Copy for Claude</button>
+              <button id="btnCopyForClaude" class="claude-btn" title="Copy a prompt asking Claude for a new layout (this one is sent as an example), to paste into Claude chat">📋 Copy for Claude</button>
+              <button id="btnRefineWithClaude" class="claude-btn" title="Copy a prompt that keeps this layout and asks Claude to change only what you describe">✏️ Refine with Claude</button>
+            </div>
+            <div class="layout-row">
               <button id="btnImportFromClaude" class="claude-btn" title="Paste Claude's reply to apply its layout">📥 Import from Claude</button>
             </div>
           </div>
@@ -442,7 +445,7 @@
   <div id="claudeImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="claudeImportTitle">
     <div class="modal modal-wide">
       <div id="claudeImportTitle" class="modal-title">Import from Claude</div>
-      <div class="meta-note">1. Click <b>📋 Copy for Claude</b> and paste it into Claude chat. 2. Replace the &lt;&lt;&lt; … &gt;&gt;&gt; line with your idea for the song. 3. Paste Claude's whole reply below. Every value is checked; anything invalid is fixed or ignored and listed.</div>
+      <div class="meta-note">1. Click <b>📋 Copy for Claude</b> (new layout) or <b>✏️ Refine with Claude</b> (keep this layout, change only what you ask) and paste it into Claude chat. 2. Replace the &lt;&lt;&lt; … &gt;&gt;&gt; line with your idea. 3. Paste Claude's whole reply below: the changes are listed before you click Apply. Every value is checked; anything invalid is fixed or ignored and listed.</div>
       <textarea id="claudeImportText" class="claude-import-text" rows="12" placeholder="Paste Claude's reply here (the JSON block is found automatically)…"></textarea>
       <div id="claudeImportReport" class="batch-results claude-report hidden"></div>
       <div id="claudeImportAssets" class="claude-assets hidden"></div>
