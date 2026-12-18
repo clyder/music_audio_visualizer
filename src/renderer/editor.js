@@ -51,6 +51,10 @@ async function importImageFile(file) {
 // Stage overlay (selection boxes, drag & resize)
 // ---------------------------------------------------------------------------
 let dragState = null;
+// A press on the stage that has not moved yet: becomes a drag of the selected layer once the
+// pointer moves, or a click that picks a layer under the pointer when released in place.
+let pressState = null;
+const DRAG_THRESHOLD_PX = 4;
 
 export function renderStageOverlay() {
   el.stageOverlay.classList.toggle('hidden-guides', !state.showGuides);
@@ -64,7 +68,8 @@ export function renderStageOverlay() {
     box.style.top = `${layer.y * 100}%`;
     box.style.width = `${layer.w * 100}%`;
     box.style.height = `${layer.h * 100}%`;
-    box.style.zIndex = String(idx + 1);
+    // The selected box sits on top so its resize handles stay reachable under other layers
+    box.style.zIndex = String(layer.id === state.selectedLayerId ? state.layers.length + 1 : idx + 1);
     box.dataset.layerId = layer.id;
 
     const label = document.createElement('div');
@@ -79,31 +84,82 @@ export function renderStageOverlay() {
       box.appendChild(handle);
     }
 
-    box.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      selectLayer(layer.id);
-      const rect = el.stageOverlay.getBoundingClientRect();
-      const handleDir = e.target.dataset.handle || null;
-      dragState = {
-        layerId: layer.id,
-        mode: handleDir ? `resize-${handleDir}` : 'move',
-        startX: e.clientX,
-        startY: e.clientY,
-        rectW: rect.width,
-        rectH: rect.height,
-        origX: layer.x,
-        origY: layer.y,
-        origW: layer.w,
-        origH: layer.h
-      };
-    });
-
     el.stageOverlay.appendChild(box);
   });
 }
 
+function startDrag(layer, mode, e) {
+  const rect = el.stageOverlay.getBoundingClientRect();
+  dragState = {
+    layerId: layer.id,
+    mode,
+    startX: e.clientX,
+    startY: e.clientY,
+    rectW: rect.width,
+    rectH: rect.height,
+    origX: layer.x,
+    origY: layer.y,
+    origW: layer.w,
+    origH: layer.h
+  };
+}
+
+/** Visible layers whose box contains the stage point, topmost first. */
+function layersAt(e) {
+  const rect = el.stageOverlay.getBoundingClientRect();
+  const px = (e.clientX - rect.left) / rect.width;
+  const py = (e.clientY - rect.top) / rect.height;
+  return state.layers
+    .filter((l) => l.visible && px >= l.x && px <= l.x + l.w && py >= l.y && py <= l.y + l.h)
+    .reverse();
+}
+
+/**
+ * Click in place: pick a layer under the pointer. Clicking again on the same spot steps down
+ * through the stack (the layer below the selected one), so buried layers can be reached.
+ */
+function pickLayerAt(e) {
+  const hits = layersAt(e);
+  if (!hits.length) return;
+  const idx = hits.findIndex((l) => l.id === state.selectedLayerId);
+  const next = idx < 0 ? hits[0] : hits[(idx + 1) % hits.length];
+  if (next.id !== state.selectedLayerId) selectLayer(next.id);
+}
+
+function onStagePointerDown(e) {
+  if (e.button !== 0 || !state.showGuides) return;
+  const selected = getSelectedLayer();
+  const handleDir = e.target.dataset?.handle;
+  // Resize handles only exist on the selected box: resize straight away
+  if (handleDir && selected) {
+    e.preventDefault();
+    startDrag(selected, `resize-${handleDir}`, e);
+    return;
+  }
+  const hits = layersAt(e);
+  // Nothing selected yet: select what is under the pointer and let it be dragged right away
+  if (!selected || !selected.visible) {
+    if (!hits.length) return;
+    e.preventDefault();
+    selectLayer(hits[0].id);
+    startDrag(hits[0], 'move', e);
+    return;
+  }
+  // A layer is selected: holding and moving drags it from anywhere on the stage; a short click
+  // in place picks a layer under the pointer instead (see pointerup).
+  e.preventDefault();
+  pressState = { layer: selected, startX: e.clientX, startY: e.clientY, down: e };
+}
+
 function wireStage() {
+  el.stageOverlay.addEventListener('pointerdown', onStagePointerDown);
+
   window.addEventListener('pointermove', (e) => {
+    if (pressState && !dragState) {
+      if (Math.hypot(e.clientX - pressState.startX, e.clientY - pressState.startY) < DRAG_THRESHOLD_PX) return;
+      startDrag(pressState.layer, 'move', pressState.down);
+      pressState = null;
+    }
     if (!dragState) return;
     const layer = state.layers.find((l) => l.id === dragState.layerId);
     if (!layer) return;
@@ -135,8 +191,20 @@ function wireStage() {
     syncInspectorTransformValues(layer);
   });
 
-  window.addEventListener('pointerup', () => {
+  window.addEventListener('pointerup', (e) => {
+    if (pressState && !dragState) pickLayerAt(pressState.down);
+    pressState = null;
     dragState = null;
+  });
+
+  // Esc deselects the layer (unless typing in a field or a dialog is open)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !state.selectedLayerId) return;
+    if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
+    dragState = null;
+    pressState = null;
+    selectLayer(null);
   });
 
   // OS file drop onto stage (audio or image sprite)
