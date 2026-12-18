@@ -6,6 +6,7 @@ import { compileScopeFormula, glowColorFor, depthCurveAt, DEFAULT_DEPTH_CURVE } 
 import { el, setStatus, escapeHtml, emit } from './dom.js';
 import { loadTrack } from './audio-engine.js';
 import { initCurveEditor, refreshCurveEditor, curveLabel } from './curve-editor.js';
+import { layersAtPoint } from './pick.js';
 
 /** Re-render every part of the editor that depends on the layer list. */
 export function refreshEditor() {
@@ -104,14 +105,67 @@ function startDrag(layer, mode, e) {
   };
 }
 
-/** Visible layers whose box contains the stage point, topmost first. */
+/** Layers that draw something right under the pointer (not just their frame), topmost first. */
 function layersAt(e) {
-  const rect = el.stageOverlay.getBoundingClientRect();
-  const px = (e.clientX - rect.left) / rect.width;
-  const py = (e.clientY - rect.top) / rect.height;
-  return state.layers
-    .filter((l) => l.visible && px >= l.x && px <= l.x + l.w && py >= l.y && py <= l.y + l.h)
-    .reverse();
+  return layersAtPoint(e.clientX, e.clientY, CLICK_RADIUS_PX).drawn;
+}
+
+// ---------------------------------------------------------------------------
+// Right-click menu: every layer drawn near the pointer
+// ---------------------------------------------------------------------------
+const CLICK_RADIUS_PX = 4;
+const MENU_RADIUS_PX = 20;
+let pickMenu = null;
+
+function highlightBox(id, on) {
+  el.stageOverlay.querySelector(`.overlay-box[data-layer-id="${CSS.escape(id)}"]`)?.classList.toggle('pick-hover', on);
+}
+
+export function closePickMenu() {
+  if (!pickMenu) return false;
+  pickMenu.remove();
+  pickMenu = null;
+  el.stageOverlay.querySelectorAll('.pick-hover').forEach((b) => b.classList.remove('pick-hover'));
+  return true;
+}
+
+function openPickMenu(e) {
+  closePickMenu();
+  const { drawn, frameOnly } = layersAtPoint(e.clientX, e.clientY, MENU_RADIUS_PX);
+  const menu = document.createElement('div');
+  menu.className = 'pick-menu';
+  const addHeading = (text) => {
+    const h = document.createElement('div');
+    h.className = 'pick-menu-heading';
+    h.textContent = text;
+    menu.appendChild(h);
+  };
+  const addItem = (layer, dim) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'pick-menu-item' + (dim ? ' dim' : '') + (layer.id === state.selectedLayerId ? ' selected' : '');
+    item.innerHTML = `<span>${escapeHtml(layer.name || layer.type)}</span><small>${escapeHtml(layer.type)}${layer.visible ? '' : ' · hidden'}</small>`;
+    item.addEventListener('mouseenter', () => highlightBox(layer.id, true));
+    item.addEventListener('mouseleave', () => highlightBox(layer.id, false));
+    item.addEventListener('click', () => {
+      closePickMenu();
+      selectLayer(layer.id);
+    });
+    menu.appendChild(item);
+  };
+  addHeading(drawn.length ? 'Drawn here (top first)' : 'Nothing is drawn here');
+  drawn.forEach((l) => addItem(l, false));
+  if (frameOnly.length) {
+    addHeading('Frame only (nothing drawn here now)');
+    frameOnly.forEach((l) => addItem(l, true));
+  }
+  document.body.appendChild(menu);
+  // Keep the menu on screen
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  menu.style.left = `${Math.max(4, Math.min(e.clientX, window.innerWidth - mw - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(e.clientY, window.innerHeight - mh - 4))}px`;
+  pickMenu = menu;
 }
 
 /**
@@ -153,6 +207,18 @@ function onStagePointerDown(e) {
 
 function wireStage() {
   el.stageOverlay.addEventListener('pointerdown', onStagePointerDown);
+  el.stageOverlay.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    openPickMenu(e);
+  });
+  // Close the menu on any press outside it, or when the window changes
+  window.addEventListener('pointerdown', (e) => {
+    if (pickMenu && !pickMenu.contains(e.target)) closePickMenu();
+  }, true);
+  window.addEventListener('resize', closePickMenu);
+  window.addEventListener('wheel', (e) => {
+    if (pickMenu && !pickMenu.contains(e.target)) closePickMenu();
+  }, { passive: true });
 
   window.addEventListener('pointermove', (e) => {
     if (pressState && !dragState) {
@@ -199,7 +265,9 @@ function wireStage() {
 
   // Esc deselects the layer (unless typing in a field or a dialog is open)
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !state.selectedLayerId) return;
+    if (e.key !== 'Escape') return;
+    if (closePickMenu()) return;
+    if (!state.selectedLayerId) return;
     if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
     if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
     dragState = null;

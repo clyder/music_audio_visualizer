@@ -15,6 +15,7 @@ import { initBatch } from './batch.js';
 import { initReset } from './reset.js';
 import { initSources } from './sources.js';
 import { initClaudeBridge } from './claude-bridge.js';
+import { initHistory } from './history.js';
 
 // ---------------------------------------------------------------------------
 // Live preview loop
@@ -71,7 +72,10 @@ function tick(nowMs) {
   const sources = fileTime !== null && state.sourceTimeline && state.sourceTrackKey === state.track?.key
     ? { timeline: state.sourceTimeline, t: fileTime }
     : null;
-  renderScene(previewCtx, liveRuntime, scene, { t: previewClock, dt, analysis: liveAnalysis, isExport: false, sources });
+  const frame = { t: previewClock, dt, analysis: liveAnalysis, isExport: false, sources };
+  renderScene(previewCtx, liveRuntime, scene, frame);
+  // Kept for picking layers by their pixels on the stage (pick.js)
+  state.live.lastFrame = frame;
   pauseUnusedPreviewVideos(new Set(state.layers
     .filter((l) => l.visible && l.type === 'video')
     .map((l) => videoUrlFor(l, state.metadata))));
@@ -117,6 +121,8 @@ async function main() {
   await initCredits();
   await initMedia();
   await initLayouts();
+  // After the last session is restored, so undo starts from what you see
+  initHistory();
 }
 
 main().catch((err) => {

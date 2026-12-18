@@ -89,6 +89,8 @@ export const el = {
   metaSystemYear: $('metaSystemYear'),
   metaRemixer: $('metaRemixer'),
   metaOriginalLink: $('metaOriginalLink'),
+  btnUndo: $('btnUndo'),
+  btnRedo: $('btnRedo'),
   btnOpenOriginalLink: $('btnOpenOriginalLink'),
   metaSavedNote: $('metaSavedNote'),
   metaSprite1: $('metaSprite1'),

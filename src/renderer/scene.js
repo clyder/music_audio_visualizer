@@ -1356,8 +1356,13 @@ export function renderScene(ctx, runtime, scene, frame) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = '#05070e';
-  ctx.fillRect(0, 0, CW, CH);
+  if (scene.transparentBg) {
+    // Pixel picking draws one layer onto a clear canvas and looks at its alpha
+    ctx.clearRect(0, 0, CW, CH);
+  } else {
+    ctx.fillStyle = '#05070e';
+    ctx.fillRect(0, 0, CW, CH);
+  }
   ctx.restore();
 
   for (const layer of scene.layers) {
