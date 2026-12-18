@@ -206,7 +206,7 @@ button.rec-btn.recording {
   50% { opacity: 0.78; }
 }
 
-select, input[type="text"], input[type="number"], textarea {
+select, input[type="text"], input[type="url"], input[type="number"], textarea {
   padding: 5px 8px;
   background: #0a0e18;
   user-select: text;
@@ -706,7 +706,7 @@ input[type="color"] {
 }
 
 .layout-row select,
-.layout-row input[type="text"] {
+.layout-row input[type="text"], .layout-row input[type="url"] {
   flex: 1;
   min-width: 0;
 }

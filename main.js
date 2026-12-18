@@ -496,6 +496,15 @@ ipcMain.handle('shell:showItem', async (_event, fullPath) => {
   return true;
 });
 
+// Opens a web link (e.g. the original tune's CSDb page) in the default browser. http(s) only.
+ipcMain.handle('shell:openLink', async (_event, url) => {
+  let parsed;
+  try { parsed = new URL(String(url || '').trim()); } catch { return false; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  await shell.openExternal(parsed.href);
+  return true;
+});
+
 // ---------------------------------------------------------------------------
 // IPC: layouts (media/layouts/*.json)
 // ---------------------------------------------------------------------------

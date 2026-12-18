@@ -12,6 +12,7 @@ const FIELDS = [
   [el.metaGame, 'game'],
   [el.metaComposer, 'composer'],
   [el.metaSystemYear, 'systemYear'],
+  [el.metaOriginalLink, 'originalLink'],
   [el.metaRemixer, 'remixer']
 ];
 
@@ -33,6 +34,7 @@ export function buildYouTubeCreditsText() {
     `Original Composer: ${m.composer || 'N/A'}`,
     `System / Year: ${m.systemYear || 'Commodore 64 / Amiga'}`,
     `Remix / Visualizer: ${m.remixer || 'SID & Paula Studio'}`,
+    ...(m.originalLink ? [`Original tune: ${m.originalLink}`] : []),
     '',
     'Created with SID & Paula Studio (C64 / Amiga Music Visualizer)'
   ].join('\n');
@@ -49,7 +51,7 @@ export function syncMetadataInputs() {
  * and saves them for the loaded song unless { save: false }.
  */
 export function applyCredits(partial, { save = true } = {}) {
-  for (const key of ['trackName', 'game', 'composer', 'systemYear', 'remixer', 'sprite1', 'sprite2', 'video1']) {
+  for (const key of ['trackName', 'game', 'composer', 'systemYear', 'remixer', 'originalLink', 'sprite1', 'sprite2', 'video1']) {
     if (typeof partial?.[key] === 'string') state.metadata[key] = partial[key];
   }
   syncMetadataInputs();
@@ -109,7 +111,7 @@ function matchMedia(files, track, game) {
  */
 export function creditsForTrack(track, channelCredit = state.metadata.remixer) {
   const saved = trackInfo[track.key];
-  const blank = { sprite1: '', sprite2: '', video1: '' };
+  const blank = { originalLink: '', sprite1: '', sprite2: '', video1: '' };
   const meta = saved
     ? { trackName: prettifyFilename(track.name), game: '', composer: '', systemYear: '', remixer: channelCredit, ...blank, ...saved }
     : {
@@ -180,6 +182,11 @@ export async function initCredits() {
       scheduleSave();
     });
   }
+
+  el.btnOpenOriginalLink.addEventListener('click', () => {
+    const url = (state.metadata.originalLink || '').trim();
+    if (url) window.studioAPI?.openLink?.(url);
+  });
 
   el.btnCopyYouTubeCredits.addEventListener('click', async () => {
     try {

@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('studioAPI', {
   pickVideo: () => ipcRenderer.invoke('dialog:pickVideo'),
   externalUrl: (fullPath) => ipcRenderer.invoke('media:externalUrl', fullPath),
   showInFolder: (fullPath) => ipcRenderer.invoke('shell:showItem', fullPath),
+  openLink: (url) => ipcRenderer.invoke('shell:openLink', url),
   keepAwake: (on) => ipcRenderer.invoke('power:keepAwake', Boolean(on)),
 
   layouts: {

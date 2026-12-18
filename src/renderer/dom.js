@@ -88,6 +88,8 @@ export const el = {
   metaComposer: $('metaComposer'),
   metaSystemYear: $('metaSystemYear'),
   metaRemixer: $('metaRemixer'),
+  metaOriginalLink: $('metaOriginalLink'),
+  btnOpenOriginalLink: $('btnOpenOriginalLink'),
   metaSavedNote: $('metaSavedNote'),
   metaSprite1: $('metaSprite1'),
   metaSprite2: $('metaSprite2'),

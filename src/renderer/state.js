@@ -247,6 +247,7 @@ export function defaultMetadata() {
     composer: 'Built-in 6581 / Paula Synth',
     systemYear: 'Commodore 64 & Amiga • 2026',
     remixer: 'SID & Paula Studio',
+    originalLink: '',
     sprite1: '',
     sprite2: '',
     video1: ''
