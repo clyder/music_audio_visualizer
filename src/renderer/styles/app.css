@@ -1010,12 +1010,25 @@ input[type="color"] {
   color: #f0a988;
 }
 
+.claude-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-0);
+}
+
 .claude-import-text {
   width: 100%;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.4;
   resize: vertical;
+}
+
+.claude-import-text.drag-over {
+  border-color: var(--cyan);
+  background: var(--bg-3);
 }
 
 .claude-report {

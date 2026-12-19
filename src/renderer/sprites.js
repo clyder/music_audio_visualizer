@@ -266,9 +266,11 @@ export function waitForImages(urls, timeoutMs = 15000) {
 // ---------------------------------------------------------------------------
 // Custom sprites stored inside a layout (e.g. drawn by Claude)
 // ---------------------------------------------------------------------------
-export const PIXEL_ART_LIMITS = { maxSize: 64, maxFrames: 16 };
+export const PIXEL_ART_LIMITS = { maxWidth: 320, maxHeight: 180, maxFrames: 16 };
 
 const pixelArtCache = new Map();
+/** Same cache by object, so drawing does not turn the whole art into text for every frame. */
+const pixelArtByObject = new WeakMap();
 
 /**
  * Pixel art as text: { palette: { "R": "#ff2b4a", … }, frames: [ ["..RR..", …], … ], fps }.
@@ -277,13 +279,22 @@ const pixelArtCache = new Map();
  */
 export function pixelArtFrames(art) {
   if (!art || !Array.isArray(art.frames) || art.frames.length === 0) return null;
+  let entry = pixelArtByObject.get(art);
+  if (!entry) {
+    entry = buildPixelArt(art);
+    if (entry) pixelArtByObject.set(art, entry);
+  }
+  return entry;
+}
+
+function buildPixelArt(art) {
   const key = JSON.stringify(art);
   if (pixelArtCache.has(key)) return pixelArtCache.get(key);
 
   const frames = art.frames.slice(0, PIXEL_ART_LIMITS.maxFrames).filter(Array.isArray);
   if (frames.length === 0) return null;
-  const h = Math.min(PIXEL_ART_LIMITS.maxSize, Math.max(...frames.map((rows) => rows.length)));
-  const w = Math.min(PIXEL_ART_LIMITS.maxSize, Math.max(...frames.flatMap((rows) => rows.map((r) => String(r).length))));
+  const h = Math.min(PIXEL_ART_LIMITS.maxHeight, Math.max(...frames.map((rows) => rows.length)));
+  const w = Math.min(PIXEL_ART_LIMITS.maxWidth, Math.max(...frames.flatMap((rows) => rows.map((r) => String(r).length))));
   const palette = art.palette || {};
   const canvases = frames.map((rows) => {
     const c = document.createElement('canvas');

@@ -4,7 +4,7 @@
 // frame, and the pixels around the pointer are checked. A full-screen sprite with a small
 // picture in one corner is only "under the pointer" where its picture is.
 
-import { state } from './state.js';
+import { state, layerPosition } from './state.js';
 import { el } from './dom.js';
 import { createRuntime, renderScene } from './scene.js';
 
@@ -42,7 +42,8 @@ function stagePoint(clientX, clientY, radiusCssPx) {
 
 /** Whether the layer's frame comes within the radius of the point. */
 function frameNear(l, p) {
-  return p.px >= l.x - p.rx && p.px <= l.x + l.w + p.rx && p.py >= l.y - p.ry && p.py <= l.y + l.h + p.ry;
+  const { x, y } = layerPosition(l, state.live?.lastFrame?.songT ?? 0);
+  return p.px >= x - p.rx && p.px <= x + l.w + p.rx && p.py >= y - p.ry && p.py <= y + l.h + p.ry;
 }
 
 /** Whether the layer draws a visible pixel within the radius (in canvas pixels) of (cx, cy). */

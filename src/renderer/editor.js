@@ -1,6 +1,6 @@
 // Layer editor: layer stack list, inspector panel, and drag/resize overlay on the stage.
 
-import { state, makeLayer, newLayerId, getSelectedLayer, SUPERSCOPE_PRESETS } from './state.js';
+import { state, makeLayer, newLayerId, getSelectedLayer, layerPosition, placeLayer, SUPERSCOPE_PRESETS } from './state.js';
 import { PIXEL_SPRITE_DEFS, pixelArtFrames, normalizeSvg } from './sprites.js';
 import { compileScopeFormula, glowColorFor, depthCurveAt, DEFAULT_DEPTH_CURVE } from './scene.js';
 import { el, setStatus, escapeHtml, emit } from './dom.js';
@@ -57,6 +57,21 @@ let dragState = null;
 let pressState = null;
 const DRAG_THRESHOLD_PX = 4;
 
+/** Where a layer is drawn right now (a layer with a path moves during the song). */
+const currentPosition = (layer) => layerPosition(layer, state.live?.lastFrame?.songT ?? 0);
+
+/** Keep the frames of moving layers on their layers. Called for every preview frame. */
+export function updatePathBoxes() {
+  for (const layer of state.layers) {
+    if (!layer.path?.length || !layer.visible) continue;
+    const box = el.stageOverlay.querySelector(`.overlay-box[data-layer-id="${CSS.escape(layer.id)}"]`);
+    if (!box) continue;
+    const pos = currentPosition(layer);
+    box.style.left = `${pos.x * 100}%`;
+    box.style.top = `${pos.y * 100}%`;
+  }
+}
+
 export function renderStageOverlay() {
   el.stageOverlay.classList.toggle('hidden-guides', !state.showGuides);
   el.stageOverlay.innerHTML = '';
@@ -65,8 +80,9 @@ export function renderStageOverlay() {
     if (!layer.visible) return;
     const box = document.createElement('div');
     box.className = 'overlay-box' + (layer.id === state.selectedLayerId ? ' selected' : '');
-    box.style.left = `${layer.x * 100}%`;
-    box.style.top = `${layer.y * 100}%`;
+    const pos = currentPosition(layer);
+    box.style.left = `${pos.x * 100}%`;
+    box.style.top = `${pos.y * 100}%`;
     box.style.width = `${layer.w * 100}%`;
     box.style.height = `${layer.h * 100}%`;
     // The selected box sits on top so its resize handles stay reachable under other layers
@@ -101,7 +117,8 @@ function startDrag(layer, mode, e) {
     origX: layer.x,
     origY: layer.y,
     origW: layer.w,
-    origH: layer.h
+    origH: layer.h,
+    from: { x: layer.x, y: layer.y, path: layer.path }
   };
 }
 
@@ -234,23 +251,30 @@ function wireStage() {
     const dy = (e.clientY - dragState.startY) / dragState.rectH;
 
     if (dragState.mode === 'move') {
-      layer.x = Math.max(-0.4, Math.min(0.95, dragState.origX + dx));
-      layer.y = Math.max(-0.4, Math.min(0.95, dragState.origY + dy));
+      placeLayer(
+        layer,
+        Math.max(-0.4, Math.min(0.95, dragState.origX + dx)),
+        Math.max(-0.4, Math.min(0.95, dragState.origY + dy)),
+        dragState.from
+      );
     } else {
       const minSize = 0.05;
       const dir = dragState.mode.slice('resize-'.length);
+      let nx = dragState.origX;
+      let ny = dragState.origY;
       if (dir.includes('e')) layer.w = Math.max(minSize, Math.min(1.4, dragState.origW + dx));
       if (dir.includes('s')) layer.h = Math.max(minSize, Math.min(1.4, dragState.origH + dy));
       if (dir.includes('w')) {
         const nw = Math.max(minSize, dragState.origW - dx);
-        layer.x = dragState.origX + (dragState.origW - nw);
+        nx += dragState.origW - nw;
         layer.w = nw;
       }
       if (dir.includes('n')) {
         const nh = Math.max(minSize, dragState.origH - dy);
-        layer.y = dragState.origY + (dragState.origH - nh);
+        ny += dragState.origH - nh;
         layer.h = nh;
       }
+      placeLayer(layer, nx, ny, dragState.from);
     }
 
     renderStageOverlay();
@@ -498,6 +522,27 @@ function addNote(container, text) {
   const wrap = document.createElement('div');
   wrap.className = 'field full';
   wrap.appendChild(note);
+  container.appendChild(wrap);
+}
+
+/** Shown for layers that move along a path (made by Claude). */
+function addPathInfo(container, layer) {
+  const time = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  const { path } = layer;
+  addNote(container, `Moves during the song: ${path.length} points from ${time(path[0].t)} to ${time(path[path.length - 1].t)}. Moving the layer moves the whole path.`);
+  const btn = document.createElement('button');
+  btn.textContent = '✕ Remove path';
+  btn.title = 'Keep the layer where it is now';
+  btn.onclick = () => {
+    const pos = currentPosition(layer);
+    delete layer.path;
+    // Off-screen positions are brought back to where the layer can be reached
+    placeLayer(layer, Math.max(-0.4, Math.min(0.95, pos.x)), Math.max(-0.4, Math.min(0.95, pos.y)));
+    refreshEditor();
+  };
+  const wrap = document.createElement('div');
+  wrap.className = 'field full';
+  wrap.appendChild(btn);
   container.appendChild(wrap);
 }
 
@@ -789,6 +834,7 @@ export function renderInspector() {
 
   const container = el.inspTypeSpecificFields;
   container.innerHTML = '';
+  if (layer.path?.length) addPathInfo(container, layer);
 
   if (layer.type === 'backdrop') {
     addField(container, 'Style', makeSelect([
@@ -1129,7 +1175,10 @@ function wireInspector() {
     [el.inspTilt, 'tilt', el.valTilt, (v) => `${v}°`]
   ]) {
     slider.addEventListener('input', () => withSelected((l) => {
-      l[key] = parseFloat(slider.value);
+      const value = parseFloat(slider.value);
+      if (key === 'x') placeLayer(l, value, l.y);
+      else if (key === 'y') placeLayer(l, l.x, value);
+      else l[key] = value;
       valEl.textContent = fmt(l[key]);
       renderStageOverlay();
     }));
@@ -1146,13 +1195,9 @@ function wireInspector() {
   }));
 
   el.btnDupLayer.addEventListener('click', () => withSelected((l) => {
-    addLayer({
-      ...structuredClone(l),
-      id: newLayerId(),
-      name: `${l.name} Copy`,
-      x: Math.min(0.85, l.x + 0.03),
-      y: Math.min(0.85, l.y + 0.03)
-    });
+    const copy = { ...structuredClone(l), id: newLayerId(), name: `${l.name} Copy` };
+    placeLayer(copy, Math.min(0.85, l.x + 0.03), Math.min(0.85, l.y + 0.03));
+    addLayer(copy);
   }));
 
   el.btnDelLayer.addEventListener('click', () => withSelected((l) => {

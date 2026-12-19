@@ -8,6 +8,7 @@ import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgD
 import { curveEnergyRaw, curveFluxRaw, smoothEnergy } from './analysis.js';
 import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt, beatAccents, effectiveCurve } from './sources.js';
 import { previewVideoFrame } from './video.js';
+import { layerPosition } from './state.js';
 
 /** Reference resolution all pixel sizes are designed for. */
 const BASE_W = 1280;
@@ -1374,8 +1375,9 @@ export function renderScene(ctx, runtime, scene, frame) {
 
     const lw = layer.w * CW;
     const lh = layer.h * CH;
-    const cx = layer.x * CW + lw * 0.5;
-    const cy = layer.y * CH + lh * 0.5;
+    const pos = layerPosition(layer, frame.songT ?? frame.t);
+    const cx = pos.x * CW + lw * 0.5;
+    const cy = pos.y * CH + lh * 0.5;
 
     const scaleFactor = 1 + energy * (Number(layer.scaleReact) || 0);
     const hopOffset = -energy * (Number(layer.hop) || 0) * resScale;
@@ -1405,7 +1407,7 @@ export function renderScene(ctx, runtime, scene, frame) {
       // Mirror line: the element's own bottom edge (standing on the floor) or the horizon
       const lineY = layer.reflectMode === 'horizon'
         ? horizonLineY(scene.layers, CH)
-        : (layer.y + layer.h) * CH;
+        : (pos.y + layer.h) * CH;
       drawReflection(ctx, runtime, layer, lineY, opacity, blend, rc.scale);
     }
     if (useGlow) {

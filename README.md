@@ -10,7 +10,7 @@ Built with Electron. Windows portable build.
 
 - **Layers:** backdrop with floor grid and horizon, starfield, smoke/fog, spectrum,
   oscilloscope, superscope (formula-driven scopes), pixel sprites (built-in C64/Amiga art),
-  image sprites (PNG/GIF/SVG, frame sequences), gameplay video, track title and song credits.
+  image sprites (PNG/GIF/SVG, frame sequences), sprite paths over time, gameplay video, track title and song credits.
 - **Music reactivity:** each layer picks a frequency range on the "Reacts To" graph, a source
   (full mix / percussive / harmonic / center / melody) and a mode (level, hits, beat). Song
   analysis finds the song's own kick, bass, lead and hi-hat zones.
@@ -29,7 +29,7 @@ Built with Electron. Windows portable build.
   supersampled antialiasing resolved on the GPU, hardware encoding. Batch queue for several
   songs.
 - **Claude bridge:** copy a prompt describing the song and current layout, paste Claude's reply
-  back to build a new layout or refine the current one; changes are listed before they apply.
+  (or open its .json file) back to build a new layout or refine the current one; changes are listed before they apply.
 
 ## Running from source
 

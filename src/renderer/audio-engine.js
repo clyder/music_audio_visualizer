@@ -67,6 +67,11 @@ export function filePlaybackTime() {
   return el.audioEl.currentTime;
 }
 
+/** Position in the loaded song, playing or paused; null without a song (synth loop). */
+export function songPosition() {
+  return state.audioMode === 'file' ? el.audioEl.currentTime : null;
+}
+
 // ---------------------------------------------------------------------------
 // C64 SID + Amiga Paula tracker pattern engine
 // ---------------------------------------------------------------------------

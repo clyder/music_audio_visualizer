@@ -449,15 +449,40 @@
     </div>
   </div>
 
+  <!-- Choose what goes into the prompt for Claude -->
+  <div id="claudePromptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="claudePromptTitle">
+    <div class="modal">
+      <div id="claudePromptTitle" class="modal-title">New layout with Claude</div>
+      <div id="claudePromptNote" class="meta-note"></div>
+      <div class="field full">
+        <label for="claudePromptStyle">Visual style</label>
+        <select id="claudePromptStyle"></select>
+      </div>
+      <label id="claudePromptRedrawRow" class="claude-option hidden" title="Off: the style is only used for things you ask Claude to add or redraw">
+        <input id="claudePromptRedraw" type="checkbox" /> Redraw in this style
+      </label>
+      <label id="claudePromptFullArtRow" class="claude-option hidden" title="Off: existing artwork is sent as KEEP and put back on import. Turn on when Claude needs to see or edit it (much longer prompt).">
+        <input id="claudePromptFullArt" type="checkbox" /> Include full artwork
+      </label>
+      <div id="claudePromptSize" class="meta-note"></div>
+      <div class="modal-actions">
+        <button id="claudePromptClose">Cancel</button>
+        <button id="claudePromptCopy" class="primary">📋 Copy prompt</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Import a layout from a Claude chat reply -->
   <div id="claudeImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="claudeImportTitle">
     <div class="modal modal-wide">
       <div id="claudeImportTitle" class="modal-title">Import from Claude</div>
-      <div class="meta-note">1. Click <b>📋 Copy for Claude</b> (new layout) or <b>✏️ Refine with Claude</b> (keep this layout, change only what you ask) and paste it into Claude chat. 2. Replace the &lt;&lt;&lt; … &gt;&gt;&gt; line with your idea. 3. Paste Claude's whole reply below: the changes are listed before you click Apply. Every value is checked; anything invalid is fixed or ignored and listed.</div>
-      <textarea id="claudeImportText" class="claude-import-text" rows="12" placeholder="Paste Claude's reply here (the JSON block is found automatically)…"></textarea>
+      <div class="meta-note">1. Click <b>📋 Copy for Claude</b> (new layout) or <b>✏️ Refine with Claude</b> (keep this layout, change only what you ask) and paste it into Claude chat. 2. Replace the &lt;&lt;&lt; … &gt;&gt;&gt; line with your idea. 3. Paste Claude's whole reply below, or open or drop the .json file it gave you: the changes are listed before you click Apply. Every value is checked; anything invalid is fixed or ignored and listed.</div>
+      <textarea id="claudeImportText" class="claude-import-text" rows="12" placeholder="Paste Claude's reply here (the JSON block is found automatically), or drop a .json file…"></textarea>
       <div id="claudeImportReport" class="batch-results claude-report hidden"></div>
       <div id="claudeImportAssets" class="claude-assets hidden"></div>
+      <input id="claudeImportFile" type="file" accept=".json,.txt,.md" hidden />
       <div class="modal-actions">
+        <button id="claudeImportFileBtn" style="margin-right:auto;" title="Open a .json layout file from Claude">📂 Open file…</button>
         <button id="claudeImportUndo" class="accent-amber hidden">↶ Undo import</button>
         <button id="claudeImportClose">Close</button>
         <button id="claudeImportApply" class="primary">Apply</button>

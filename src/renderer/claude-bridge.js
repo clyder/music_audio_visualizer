@@ -19,6 +19,9 @@ import { songFactsText } from './sources.js';
 // ---------------------------------------------------------------------------
 // kind: 'number' (min/max), 'int', 'enum' (values), 'color', 'bool', 'text', 'formula',
 //       'curve', 'url', 'urls'
+/** Longest superscope formula an import accepts (also stated in the prompt). */
+const FORMULA_MAX_CHARS = 600;
+
 const COMMON_FIELDS = {
   name: { kind: 'text', doc: 'label shown in the layer list' },
   visible: { kind: 'bool', doc: 'false hides the layer' },
@@ -44,6 +47,12 @@ const COMMON_FIELDS = {
   reflectSquash: { kind: 'number', min: 0.2, max: 1, doc: 'vertical flattening of the reflection (lower = flatter floor perspective)' },
   reflectBlur: { kind: 'number', min: 0, max: 12, doc: 'reflection blur, pixels at 720p' },
   tilt: { kind: 'number', min: -45, max: 45, doc: 'wobble angle with the music, degrees' }
+};
+
+const PATH_MAX_POINTS = 100;
+const PATH_FIELD = {
+  kind: 'path',
+  doc: `optional: moves the layer across the screen during the song. Up to ${PATH_MAX_POINTS} points { "t": seconds into the song, "x", "y" } in time order, e.g. walk in from the right and stay: [{ "t": 0, "x": 1.1 }, { "t": 3, "x": 0.7 }]. The layer moves in straight lines at even speed, waits at the first point before it starts and stays at the last one. x / y are the left / top edge, -1.5..1.5 so it can start or end off screen (fully off: x 1 on the right, -w on the left); leave one out to keep the layer's own. To pause on the way, repeat a position at a later t. Set the layer's own x / y to the main position.`
 };
 
 const TYPE_FIELDS = {
@@ -94,8 +103,8 @@ const TYPE_FIELDS = {
   superscope: {
     _doc: 'AVS-style "superscope": a line or dots drawn by x/y formulas. Formula variables: t = time (s), i or n = 0..1 along the line, v = waveform value -1..1 at that point, b = bass, m = mids, h = treble (0..1). Functions: sin cos tan asin acos atan atan2 abs sqrt sqr pow exp log min max floor ceil round sign, PI. Output roughly -1..1.',
     preset: { kind: 'enum', values: [...Object.keys(SUPERSCOPE_PRESETS), 'custom'], doc: 'preset name; use "custom" with your own fx/fy' },
-    fx: { kind: 'formula', doc: 'x formula (JavaScript expression)' },
-    fy: { kind: 'formula', doc: 'y formula (JavaScript expression)' },
+    fx: { kind: 'formula', doc: `x formula (JavaScript expression, at most ${FORMULA_MAX_CHARS} characters)` },
+    fy: { kind: 'formula', doc: `y formula (JavaScript expression, at most ${FORMULA_MAX_CHARS} characters)` },
     scopeMode: { kind: 'enum', values: ['lines', 'ribbon', 'dots'], doc: 'draw style' },
     points: { kind: 'int', min: 48, max: 512, doc: 'number of points' },
     lineWidth: { kind: 'number', min: 1, max: 8, doc: 'line width' },
@@ -129,14 +138,15 @@ const TYPE_FIELDS = {
   sprite: {
     _doc: 'pixel-art sprite: a built-in one (spriteKey) or your own pixel art (pixelArt). Great for original characters, ships, items or emblems inspired by the game.',
     spriteKey: { kind: 'enum', values: Object.keys(PIXEL_SPRITE_DEFS), doc: 'built-in sprite, used when there is no pixelArt' },
-    pixelArt: { kind: 'pixelart', doc: `your own pixel art: { "palette": { "K": "#1b1b2a", "R": "#e04848", … }, "frames": [ [ "..KK..", ".KRRK.", … ], … ], "fps": 6 }. One character = one pixel; "." is transparent. Up to ${PIXEL_ART_LIMITS.maxSize}×${PIXEL_ART_LIMITS.maxSize} pixels and ${PIXEL_ART_LIMITS.maxFrames} frames (same size each); several frames animate at fps. 16×16 to 32×32 with 4–12 colors looks most authentic.` },
+    pixelArt: { kind: 'pixelart', doc: `your own pixel art: { "palette": { "K": "#1b1b2a", "R": "#e04848", … }, "frames": [ [ "..KK..", ".KRRK.", … ], … ], "fps": 6 }. One character = one pixel; "." is transparent. Up to ${PIXEL_ART_LIMITS.maxWidth}×${PIXEL_ART_LIMITS.maxHeight} pixels and ${PIXEL_ART_LIMITS.maxFrames} frames (same size each); several frames animate at fps. For characters, 16×16 to 32×32 with 4–12 colors looks most authentic.` },
+    path: PATH_FIELD,
     animSpeed: { kind: 'number', min: 0, max: 4, doc: 'pixel art animation speed multiplier' },
     pixelCrisp: { kind: 'bool', doc: 'sharp pixels (keep true for pixel art)' }
   },
   'image-sprite': {
     _doc: 'image from media/sprites (PNG, GIF, WebP, SVG; animated GIFs play), a numbered image sequence, or the current track\'s Game Sprite.',
     source: { kind: 'enum', values: ['file', 'sequence', 'track1', 'track2', 'svg'], doc: 'file = imageUrl, track1/track2 = the song\'s Game Sprite slots, svg = your own vector art in svgFrames' },
-    svgFrames: { kind: 'svgframes', doc: `your own vector art (use with source "svg"): an array of complete SVG documents ("<svg viewBox=…>…</svg>"), one per animation frame (max 16, each under 40,000 characters), played at sheetFps. Use plain shapes, paths and gradients; no scripts, external images or fonts.` },
+    svgFrames: { kind: 'svgframes', doc: `your own SVG art (use with source "svg"): an array of complete SVG documents ("<svg viewBox=…>…</svg>"), one per animation frame (max 16, each under 40,000 characters), played at sheetFps. Plain shapes, paths and gradients work; no scripts, external images or fonts.` },
     imageUrl: { kind: 'url', doc: 'one of the sprite URLs listed below' },
     animMode: { kind: 'enum', values: ['steady', 'music'], doc: 'animation speed steady or driven by the music' },
     animSpeed: { kind: 'number', min: 0, max: 4, doc: 'animation speed' },
@@ -145,7 +155,8 @@ const TYPE_FIELDS = {
     sheetFrames: { kind: 'int', min: 0, max: 128, doc: 'sprite sheet frames (0 = all)' },
     sheetFps: { kind: 'int', min: 1, max: 60, doc: 'frames per second (sheets and sequences)' },
     pixelCrisp: { kind: 'bool', doc: 'sharp pixels' },
-    flipX: { kind: 'bool', doc: 'mirror horizontally' }
+    flipX: { kind: 'bool', doc: 'mirror horizontally' },
+    path: PATH_FIELD
   },
   video: {
     _doc: 'gameplay video clip (from media/videos), looped and synced to the song. Good as a full-screen background (darken/blur it so the visuals stay readable) or as a framed "TV" window.',
@@ -203,6 +214,7 @@ function describeField(name, spec) {
   else if (spec.kind === 'bool') range = 'true | false';
   else if (spec.kind === 'curve') range = `array of ${CURVE_FREQS.length} numbers`;
   else if (spec.kind === 'pixelart') range = 'object';
+  else if (spec.kind === 'path') range = 'array of points';
   else if (spec.kind === 'depthcurve') range = 'array of 5 numbers';
   else if (spec.kind === 'svgframes') range = 'array of strings';
   else range = 'string';
@@ -226,14 +238,102 @@ function referenceText() {
 }
 
 // ---------------------------------------------------------------------------
+// Visual style: standard art direction added to the prompt
+// ---------------------------------------------------------------------------
+const PIXEL_ART_DIRECTION = `1. Audio first. The audio elements are the main subject; game art supports them.
+   - One big equalizer across the full width, behind the characters: "spectrum", specMode "led", about 32 bars and 20 rows, about 60 % of the frame height, opacity 0.6-0.8, colorMode "zones" with 3 toned colours.
+   - One large sound ring around the centerpiece: "oscilloscope", oscMode "circle", lineWidth about 6. It must be clearly wider than the centerpiece.
+   - Two speakers with cones that pump on song-kick (scaleReact about 0.25-0.3). Main characters can stand on them.
+   - A thin LED meter along the front of the floor (about 64 bars, 6 rows).
+   - Build one small meter or scope into the centerpiece (mouth, teeth, screen).
+   - Game art must not hide most of the equalizer.
+
+2. Modern pixel art, not vector art.
+   - Draw the whole scene on one pixel grid: 320x180 cells, 1 cell = 4x4 px at 720p. No smooth curves, gradients or thin vector lines.
+   - Shade with colour ramps of 5-12 steps, light from the top left, a light top/left edge, a dark bottom/right edge and a dark 1-cell outline.
+   - Up to ${PIXEL_ART_LIMITS.maxWidth}x${PIXEL_ART_LIMITS.maxHeight}: use "sprite" with pixelArt, one character per cell. Make the layer box match the grid (w = cells / 320, h = cells / 180; full screen = x 0, y 0, w 1, h 1). One full-screen frame is about 58,000 characters, so for large simple areas "image-sprite" with source "svg" is shorter: built only from whole-cell rectangles, viewBox in cells (e.g. "0 0 320 180"), shape-rendering="crispEdges", pixelCrisp true. Set width and height on the <svg> to 4x the viewBox (e.g. width="1280" height="720"), otherwise the cells come out uneven. Merge neighbouring cells of one colour into one rectangle and one path per colour to stay under 40,000 characters.
+
+3. Quiet background with real detail.
+   - 4-5 dark shades close together per scene. Depth from 2-3 layers.
+   - Simple, but not empty: each scene needs a few recognisable objects.
+   - Scenes may change during the song (one SVG or pixelArt frame per scene, sheetFps or fps 1, small animSpeed). animSpeed = number of scenes / song length in seconds.
+
+4. Toned colours. No neon or fully saturated colours. The strongest contrast belongs to the characters, the centerpiece and the audio elements.
+
+5. Calm movement. One centerpiece, 2-3 characters, few particles. Hop about 8-28 px. No extra flying objects, lasers or constant flashing.
+
+6. Composition: logo top center, centerpiece in the middle inside the ring, characters left and right on the speakers, info panel along the bottom with credits left, status center and title right.
+
+7. Technical limits:
+   - Keep each superscope fx / fy formula under ${FORMULA_MAX_CHARS} characters. Avoid "%" and very large numbers.
+   - To let a character walk or an object cross the screen, give its sprite layer a "path" (see REFERENCE). Do not use superscope tricks for that.
+   - hop moves a layer up only.
+   - If the tempo is not measured, use reactMode "hits" or "level", not "beat".
+
+8. If the JSON is too long to paste, deliver it as a .json file. List the changes as a short summary plus a text file.`;
+
+const VECTOR_ART_DIRECTION = 'Draw custom artwork as clean vector art: "image-sprite" layers with source "svg", using smooth shapes, paths and gradients. Use pixel art only where I ask for it.';
+
+/** Choices in the prompt dialog. The first one is the default. */
+const VISUAL_STYLES = {
+  pixel: { label: 'Modern pixel art, audio first', block: PIXEL_ART_DIRECTION },
+  vector: { label: 'Vector art', block: VECTOR_ART_DIRECTION },
+  free: { label: 'Free choice', block: '' }
+};
+
+/** The ART DIRECTION section, or '' for styles without one. */
+function artDirectionBlock(style, refine, redraw) {
+  const block = VISUAL_STYLES[style]?.block;
+  if (!block) return '';
+  // In a plain refine the REFINE RULES decide what may change; the style only covers new artwork
+  const scope = refine && !redraw
+    ? 'applies to anything you add or redraw, unless WHAT I WANT says otherwise; REFINE RULES decide what may change'
+    : 'applies unless WHAT I WANT says otherwise';
+  const refineLines = refine && style === 'pixel'
+    ? `
+
+For this refine:
+   - ${redraw ? 'You' : 'If WHAT I WANT asks for this art direction, you'} may redraw artwork, resize and move layers, and add audio layers. Keep all layer names and their order. Hide unwanted layers with visible:false instead of removing them.
+   - Never change the logo layer, and keep the character artwork unless asked.`
+    : '';
+  return `
+ART DIRECTION (${scope}):
+
+${block}${refineLines}
+`;
+}
+
+// Artwork is by far the largest part of a layout. Refine prompts send this word instead, and
+// the import puts the current layer's artwork back wherever the reply still has it.
+const ARTWORK_FIELDS = ['svgFrames', 'pixelArt'];
+const KEEP = 'KEEP';
+
+const isKeep = (v) => (Array.isArray(v) && v.length === 1 ? v[0] : v)?.toString().trim().toUpperCase() === KEEP;
+
+// ---------------------------------------------------------------------------
 // Copy for Claude
 // ---------------------------------------------------------------------------
-/** mode 'new': design a fresh layout. mode 'refine': keep the current layout, change only what is asked. */
-export function buildPrompt(mode = 'new') {
+/**
+ * mode 'new': design a fresh layout. mode 'refine': keep the current layout, change only what is asked.
+ * style: a VISUAL_STYLES key. redraw (refine): redraw the layout in the pixel art style.
+ * fullArt (refine): send the artwork itself instead of KEEP.
+ */
+export function buildPrompt(mode = 'new', { style = 'pixel', redraw: wantRedraw = false, fullArt = false } = {}) {
   const refine = mode === 'refine';
+  const redraw = refine && style === 'pixel' && wantRedraw;
   const layout = serializeLayout('Claude design');
   delete layout.savedAt;
   delete layout.media; // the current song is described above
+  let kept = 0;
+  if (refine && !fullArt) {
+    for (const layer of layout.layers) {
+      for (const field of ARTWORK_FIELDS) {
+        if (!layer[field]) continue;
+        layer[field] = KEEP;
+        kept++;
+      }
+    }
+  }
 
   const m = state.metadata;
   const song = state.track
@@ -243,42 +343,59 @@ export function buildPrompt(mode = 'new') {
   const videos = (state.media.videos || []).slice(0, 40).map((v) => `  - ${v.url}`).join('\n') || '  (none)';
   const presets = Object.entries(SUPERSCOPE_PRESETS).map(([k, p]) => `${k} (${p.label})`).join(', ');
 
-  const intro = refine
+  const intro = redraw
+    ? 'Please REDRAW my current visual layout for it (shown at the end as CURRENT LAYOUT) following ART DIRECTION below.'
+    : refine
     ? 'Please REFINE my current visual layout for it (shown at the end as CURRENT LAYOUT). I am happy with it overall and only want the changes I describe.'
     : 'Please design a new visual layout for it.';
-  const want = refine
+  const want = redraw
+    ? '<<< Describe anything special you want, e.g. "a misty harbour at night, keep the orange title". Or leave this line as it is: then research the game and redraw the layout following ART DIRECTION. >>>'
+    : refine
     ? '<<< Describe only what to change, e.g. "make the sprites bounce on the kick and the superscopes follow the melody" or "warmer colours, slower stars". Or leave this line as it is: then research the game and retune the colours and mood to fit it. >>>'
     : '<<< Describe the song, game and mood here, e.g. "Turrican 2 title theme: heroic, metallic, cold blues and chrome, fast stars, strong bass hop". Or leave this line as it is: then research the game and decide the mood yourself. >>>';
+  const keepRule = kept
+    ? `
+- ARTWORK: to keep this prompt short, existing artwork is shown as "${KEEP}" in ${ARTWORK_FIELDS.join(' and ')}. Copy "${KEEP}" into your answer to leave that artwork as it is: the app puts it back by layer name. To replace it, write complete new artwork there instead. If you need to see or edit the existing artwork, say so and I will send it.`
+    : '';
+  const firstRule = redraw
+    ? 'start from CURRENT LAYOUT and redraw the layout following ART DIRECTION. Keep anything that already fits it.'
+    : 'start from CURRENT LAYOUT and copy it into your answer. Change only what I asked for (and anything it directly requires). Keep every other layer, field, value, colour, position, sprite and the layer order exactly as they are.';
   const refineRules = refine
     ? `
-- REFINE RULES: start from CURRENT LAYOUT and copy it into your answer. Change only what I asked for (and anything it directly requires). Keep every other layer, field, value, colour, position, sprite and the layer order exactly as they are.
+- REFINE RULES: ${firstRule}
 - Keep each existing layer's "name" unchanged, so the app can match your layers to mine. Give any new layer a new, unique name.
 - Do not remove layers unless I asked. Leave "settings" and "credits" out unless I asked to change them.
-- After the JSON block, list every change you made as "Layer name: field old → new".`
+- After the JSON block, list every change you made as "Layer name: field old → new".${keepRule}`
     : '';
-  const moodRule = refine
+  const moodRule = redraw
+    ? 'If WHAT I WANT above still shows the <<< … >>> placeholder, do not ask me: research the game as described below. Redraw the layout following ART DIRECTION.'
+    : refine
     ? 'If WHAT I WANT above still shows the <<< … >>> placeholder, do not ask me: research the game as described below and retune only colours, glow and mood-related values to fit it, keeping the layout itself.'
     : 'If WHAT I WANT above still shows the <<< … >>> placeholder, do not ask me: research the game and decide the mood yourself.';
+  const pixel = style === 'pixel';
+  const ownArt = pixel
+    ? 'You can draw your own sprites as described in ART DIRECTION.'
+    : 'You can draw your own sprites: pixel art ("sprite" layer with "pixelArt") or vector art ("image-sprite" layer with "source": "svg" and "svgFrames").';
   const layoutHeading = refine ? 'CURRENT LAYOUT (start from this one):' : 'CURRENT LAYOUT (example of the format):';
   return `I make YouTube videos of remixed Commodore 64 / Amiga game music with a visualizer app ("SID & Paula Studio"). ${intro}
 
 WHAT I WANT:
 ${want}
-
+${artDirectionBlock(style, refine, redraw)}
 Current song: ${song}
 ${songAnalysisBlock()}
 HOW TO ANSWER:
-- Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.
+- Reply with ONE \`\`\`json code block containing a complete layout in the same format as the example below, followed by a short explanation of your choices.${pixel ? ' Only if it is too long to paste, use a .json file instead (ART DIRECTION 8).' : ''}
 - Keep "app": "sid-paula-studio" and "version": 1.${refineRules}
 - MOOD: ${moodRule} If you can search the web, look up the game (Wikipedia, MobyGames, Lemon64, Lemon Amiga, reviews) for its genre, setting, story and atmosphere, and look for its title screen and in-game screenshots to take colours from. If I attached a screenshot to this chat, use its colours first. My own words in WHAT I WANT always come first. In your explanation, say briefly what you based the mood and colours on (e.g. "MobyGames description: underwater exploration; title screen is deep blue with orange text"), and say so if you could not actually see any image.
-- "layers" is drawn bottom first (the first layer is the background). You may change, add, remove and reorder layers, but use only the layer types and fields listed in the reference. Leave out "id".
+- "layers" is drawn bottom first (the first layer is the background). ${refine ? 'Use only' : 'You may change, add, remove and reorder layers, but use only'} the layer types and fields listed in the reference. Leave out "id".
 - The frame is 16:9. x/y/w/h are fractions of the frame (0..1).
 - Colors are "#rrggbb".
 - Optionally add "credits": { "trackName", "game", "composer", "systemYear" } if you know them for this song (only facts you are sure of).
 - Optionally change "settings.export" (res, fps, format, quality, aa) and "settings.crtScanlines".
 - REACTIONS: use the SONG ANALYSIS (if given) to pick how each layer reacts. Prefer band "song-kick" / "song-bass" / "song-lead" / "song-hats" over fixed bands: they are measured in each song. Suggested: bouncing sprites on reactMode "beat" with react "percussive" and band "song-kick" (beatEvery 2 or 4 when the tempo is fast, 1 when slow); spectra / superscopes on react "melody" with band "song-lead" and reactMode "hits" when the lead is busy, "level" when it is slow; backdrops / smoke on react "harmonic" with band "song-bass". Keep a few layers on react "mix" so the whole picture still breathes with the music. If the drums are light, rely more on melody and harmonic than on beats.
 - GAME LOGO: if you can search the web, find the game's logo (a transparent PNG or an SVG is best; Wikipedia / Wikimedia Commons, MobyGames, Lemon64 and Lemon Amiga are good sources). Add it as "assets": [{ "kind": "logo", "url": "<direct https link to the image file itself>", "page": "<web page where you found it>" }]. The url must open the image file (ending in .png, .svg, .jpg, .gif or .webp), not a web page. Only give links you actually found — never guess one. To show the logo, add an "image-sprite" layer with "source": "track1": the app puts the downloaded logo there. You may also add a title-screen image with "kind": "image" (it goes to "track2").
-- You can draw your own sprites: pixel art ("sprite" layer with "pixelArt") or vector art ("image-sprite" layer with "source": "svg" and "svgFrames"). Make them ORIGINAL designs inspired by the game's world and mood, not copies of the game's actual sprites or logos.
+- ${ownArt} Make them ORIGINAL designs inspired by the game's world and mood, not copies of the game's actual sprites or logos.
 
 REFERENCE:
 ${referenceText()}
@@ -305,8 +422,8 @@ function songAnalysisBlock() {
   return facts ? `\nSONG ANALYSIS (measured by the app):\n${facts}\n` : '';
 }
 
-async function copyForClaude(mode = 'new') {
-  const text = buildPrompt(mode);
+async function copyForClaude(mode = 'new', options = {}) {
+  const text = buildPrompt(mode, options);
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -321,11 +438,68 @@ async function copyForClaude(mode = 'new') {
   }
   if (!copied) {
     setStatus('Could not copy to the clipboard — click into the app window and try again.', 'err');
-    return;
+    return false;
   }
   const tl = state.sourceTimeline && state.sourceTrackKey === state.track?.key ? state.sourceTimeline : null;
   const partial = state.track && (!tl || !tl.bpm || !tl.melodyStats) ? ' (song analysis still running — copy again in a few seconds for tempo and melody)' : '';
   setStatus(`Copied a ${Math.round(text.length / 1000)} kB ${mode === 'refine' ? 'refine ' : ''}prompt for Claude${partial}. Paste it into Claude chat and replace the <<< … >>> line with ${mode === 'refine' ? 'what to change' : 'your idea'}.`);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Prompt dialog
+// ---------------------------------------------------------------------------
+const promptUi = {};
+let promptMode = 'new';
+
+function promptOptions() {
+  return { style: promptUi.style.value, redraw: promptUi.redraw.checked, fullArt: promptUi.fullArt.checked };
+}
+
+function updatePromptDialog() {
+  const refine = promptMode === 'refine';
+  const { style, redraw } = promptOptions();
+  promptUi.note.textContent = !refine
+    ? 'Claude designs a new layout; this one is sent as an example of the format.'
+    : style === 'pixel' && redraw
+      ? 'Claude redraws this layout in the chosen style, keeping the layer names, their order, the logo and the characters.'
+      : 'Claude keeps this layout and changes only what you describe.';
+  promptUi.redrawRow.classList.toggle('hidden', !refine || style !== 'pixel');
+  promptUi.fullArtRow.classList.toggle('hidden', !refine);
+  promptUi.size.textContent = `Prompt size: about ${Math.round(buildPrompt(promptMode, promptOptions()).length / 1000)} kB`;
+}
+
+function openPrompt(mode) {
+  promptMode = mode;
+  promptUi.title.textContent = mode === 'refine' ? 'Refine with Claude' : 'New layout with Claude';
+  updatePromptDialog();
+  promptUi.modal.classList.remove('hidden');
+  promptUi.copy.focus();
+}
+
+function closePrompt() {
+  promptUi.modal.classList.add('hidden');
+}
+
+function initPromptDialog() {
+  for (const [key, id] of Object.entries({
+    modal: 'claudePromptModal', title: 'claudePromptTitle', note: 'claudePromptNote', style: 'claudePromptStyle',
+    redrawRow: 'claudePromptRedrawRow', redraw: 'claudePromptRedraw', fullArtRow: 'claudePromptFullArtRow',
+    fullArt: 'claudePromptFullArt', size: 'claudePromptSize', close: 'claudePromptClose', copy: 'claudePromptCopy'
+  })) {
+    promptUi[key] = document.getElementById(id);
+  }
+  for (const [value, { label }] of Object.entries(VISUAL_STYLES)) promptUi.style.add(new Option(label, value));
+  for (const input of [promptUi.style, promptUi.redraw, promptUi.fullArt]) input.addEventListener('change', updatePromptDialog);
+  document.getElementById('btnCopyForClaude').addEventListener('click', () => openPrompt('new'));
+  document.getElementById('btnRefineWithClaude').addEventListener('click', () => openPrompt('refine'));
+  promptUi.close.addEventListener('click', closePrompt);
+  promptUi.copy.addEventListener('click', async () => {
+    if (await copyForClaude(promptMode, promptOptions())) closePrompt();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !promptUi.modal.classList.contains('hidden')) closePrompt();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +509,8 @@ async function copyForClaude(mode = 'new') {
 /** Find the layout JSON in a chat reply: a ```json block, any ``` block, or the first {...}. */
 export function extractJson(text) {
   const blocks = [...String(text).matchAll(/```(?:json|JSON)?\s*\n?([\s\S]*?)```/g)].map((m) => m[1]);
-  const candidates = [...blocks];
+  // A .json file is the layout itself; a chat reply has it inside a code block
+  const candidates = [String(text).replace(/^\uFEFF/, ''), ...blocks];
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
@@ -359,6 +534,20 @@ function normalizeColor(value) {
   m = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(s);
   if (m) return `#${[m[1], m[2], m[3]].map((x) => Math.min(255, Number(x)).toString(16).padStart(2, '0')).join('')}`;
   return null;
+}
+
+/** Whether a compiled formula gives a finite number anywhere along the line, at a few times. */
+function drawsSomething(fn) {
+  for (const t of [0, 1, 10, 60, 200]) {
+    for (const n of [0, 0.25, 0.5, 0.75, 1]) {
+      try {
+        if (Number.isFinite(fn(t, n, 0.2, 0.5, 0.5, 0.5, n))) return true;
+      } catch {
+        // Try the next point
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -392,9 +581,11 @@ function checkValue(spec, value, layer) {
     case 'text':
       return { value: String(value).slice(0, 120) };
     case 'formula': {
-      const formula = String(value).trim().slice(0, 600);
+      const formula = String(value).trim();
+      if (formula.length > FORMULA_MAX_CHARS) return { drop: true, note: `is too long (${formula.length} characters, the limit is ${FORMULA_MAX_CHARS})` };
       const probe = compileScopeFormula({ ...layer, fx: formula, fy: formula });
-      if (probe.error) return { drop: true, note: `formula error: ${probe.error}` };
+      if (probe.error) return { drop: true, note: `has an error (${probe.error})` };
+      if (!drawsSomething(probe.fnX)) return { drop: true, note: 'never gives a usable number, so nothing would be drawn' };
       return { value: formula };
     }
     case 'curve': {
@@ -411,6 +602,8 @@ function checkValue(spec, value, layer) {
     }
     case 'pixelart':
       return checkPixelArt(value);
+    case 'path':
+      return checkPath(value);
     case 'svgframes': {
       const list = (Array.isArray(value) ? value : [value]).slice(0, PIXEL_ART_LIMITS.maxFrames);
       const frames = [];
@@ -446,6 +639,40 @@ function checkValue(spec, value, layer) {
   }
 }
 
+/** Validate a movement path: points in time order with usable numbers. */
+function checkPath(value) {
+  if (value === null || (Array.isArray(value) && value.length === 0)) return { value: undefined }; // no path
+  if (!Array.isArray(value)) return { drop: true, note: 'must be a list of { t, x, y } points' };
+  const notes = [];
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  let limited = false;
+  let points = [];
+  for (const p of value) {
+    const t = num(p?.t);
+    if (!Number.isFinite(t)) continue;
+    const point = { t: Math.max(0, t) };
+    for (const key of ['x', 'y']) {
+      const v = num(p[key]);
+      if (!Number.isFinite(v)) continue;
+      point[key] = Math.min(1.5, Math.max(-1.5, v));
+      if (point[key] !== v) limited = true;
+    }
+    if (point.x !== undefined || point.y !== undefined) points.push(point);
+  }
+  if (points.length < value.length) notes.push(`ignored ${value.length - points.length} point(s) without a usable t and x / y`);
+  if (limited) notes.push('positions limited to -1.5..1.5');
+  if (points.some((p, i) => i > 0 && p.t < points[i - 1].t)) {
+    points.sort((a, b) => a.t - b.t);
+    notes.push('points sorted by time');
+  }
+  if (points.length > PATH_MAX_POINTS) {
+    notes.push(`kept the first ${PATH_MAX_POINTS} of ${points.length} points`);
+    points = points.slice(0, PATH_MAX_POINTS);
+  }
+  if (points.length < 2) return { drop: true, note: 'needs at least 2 points with t and x or y' };
+  return { value: points, note: notes.length ? notes.join('; ') : null, info: `moves along a path of ${points.length} points` };
+}
+
 /** Validate pixel art: palette colors, frame rows, size and frame limits. */
 function checkPixelArt(value) {
   if (!value || typeof value !== 'object') return { drop: true, note: 'pixelArt must be an object' };
@@ -465,14 +692,14 @@ function checkPixelArt(value) {
   if (frames.length && typeof frames[0] === 'string') frames = [frames]; // a single frame given directly
   frames = frames.filter((rows) => Array.isArray(rows) && rows.length && rows.every((r) => typeof r === 'string'));
   if (frames.length === 0) return { drop: true, note: 'pixelArt has no frames (arrays of row strings)' };
-  const max = PIXEL_ART_LIMITS.maxSize;
+  const { maxWidth, maxHeight } = PIXEL_ART_LIMITS;
   if (frames.length > PIXEL_ART_LIMITS.maxFrames) {
     notes.push(`kept the first ${PIXEL_ART_LIMITS.maxFrames} of ${frames.length} frames`);
     frames = frames.slice(0, PIXEL_ART_LIMITS.maxFrames);
   }
-  const tooBig = frames.some((rows) => rows.length > max || rows.some((r) => [...r].length > max));
-  if (tooBig) notes.push(`cropped to ${max}×${max} pixels`);
-  frames = frames.map((rows) => rows.slice(0, max).map((r) => [...r].slice(0, max).join('')));
+  const tooBig = frames.some((rows) => rows.length > maxHeight || rows.some((r) => [...r].length > maxWidth));
+  if (tooBig) notes.push(`cropped to ${maxWidth}×${maxHeight} pixels`);
+  frames = frames.map((rows) => rows.slice(0, maxHeight).map((r) => [...r].slice(0, maxWidth).join('')));
   const unknown = new Set();
   for (const rows of frames) for (const r of rows) for (const ch of r) if (ch !== '.' && ch !== ' ' && !palette[ch]) unknown.add(ch);
   if (unknown.size) notes.push(`characters ${[...unknown].map((c) => `"${c}"`).join(' ')} are not in the palette — drawn transparent`);
@@ -488,9 +715,10 @@ function checkPixelArt(value) {
 
 /**
  * Turn a parsed reply into a clean layout. Returns { layout, credits, report } where report
- * lists every fix, so nothing is changed silently.
+ * lists every fix, so nothing is changed silently. Artwork given as KEEP is taken from the layer
+ * of the same type and name in `currentLayers`.
  */
-export function sanitizeLayout(raw) {
+export function sanitizeLayout(raw, currentLayers = state.layers) {
   const report = [];
   const info = [];
   const data = Array.isArray(raw) ? { layers: raw } : raw;
@@ -499,6 +727,8 @@ export function sanitizeLayout(raw) {
   if (!inLayers || inLayers.length === 0) throw new Error('The JSON has no "layers" list.');
 
   const layers = [];
+  // Layers sharing a type and name are told apart by their order
+  const seen = new Map();
   inLayers.forEach((src, index) => {
     const label = `layer ${index + 1}${src?.name ? ` "${src.name}"` : ''}`;
     if (!src || typeof src !== 'object') {
@@ -512,11 +742,22 @@ export function sanitizeLayout(raw) {
     }
     const fields = fieldsFor(type);
     const defaults = makeLayer(type);
+    const name = String(src.name ?? '').trim();
+    const twins = currentLayers.filter((l) => l.type === type && String(l.name ?? '').trim() === name);
+    const nth = seen.get(`${type}|${name}`) || 0;
+    seen.set(`${type}|${name}`, nth + 1);
     const clean = { type };
+    const badFormulas = [];
     for (const [key, value] of Object.entries(src)) {
       if (key === 'type' || key === 'id') continue;
       if (PASSTHROUGH.has(key)) {
         clean[key] = value;
+        continue;
+      }
+      if (ARTWORK_FIELDS.includes(key) && fields[key] && isKeep(value)) {
+        const art = (twins[nth] || twins[0])?.[key];
+        if (art) clean[key] = structuredClone(art);
+        else report.push(`✗ ${label}: the reply says "${KEEP}" for ${key}, but no current ${type} layer with this name has artwork — it will be missing`);
         continue;
       }
       const spec = fields[key];
@@ -525,7 +766,9 @@ export function sanitizeLayout(raw) {
         continue;
       }
       const res = checkValue(spec, value, { ...defaults, ...clean });
-      if (res.drop) {
+      if (res.drop && spec.kind === 'formula') {
+        badFormulas.push(`${key} ${res.note}`);
+      } else if (res.drop) {
         report.push(`• ${label}: ${key} ${res.note} — kept default`);
       } else {
         clean[key] = res.value;
@@ -534,7 +777,19 @@ export function sanitizeLayout(raw) {
       }
     }
     if (Array.isArray(clean.curve) && !src.band) clean.band = 'custom';
-    if ((clean.fx || clean.fy) && !src.preset) clean.preset = 'custom';
+    if (badFormulas.length) {
+      // fx and fy belong together: keep the current motion (or the default) rather than mix them
+      const cur = twins[nth] || twins[0];
+      for (const key of ['preset', 'fx', 'fy']) {
+        if (cur) clean[key] = cur[key]; else delete clean[key];
+      }
+      report.push(`✗ ${label}: ${badFormulas.join('; ')} — ${cur ? 'the layer keeps its current motion' : 'the layer gets the default motion instead'}`);
+    } else if (SUPERSCOPE_PRESETS[clean.preset] && !clean.fx && !clean.fy) {
+      // Only the preset's name was given: the formulas are what is drawn
+      clean.fx = SUPERSCOPE_PRESETS[clean.preset].fx;
+      clean.fy = SUPERSCOPE_PRESETS[clean.preset].fy;
+    }
+    if ((clean.fx || clean.fy) && !clean.preset) clean.preset = 'custom';
     if (type === 'image-sprite' && clean.source === 'svg' && !clean.svgFrames) report.push(`• ${label}: source "svg" but no usable svgFrames — nothing to show`);
     if (type === 'image-sprite' && clean.svgFrames && !clean.source) clean.source = 'svg';
     if (type === 'sprite' && clean.pixelArt && clean.pixelCrisp === undefined) clean.pixelCrisp = true;
@@ -689,9 +944,58 @@ function previewImport() {
     const changes = describeChanges(result.layout.layers, state.layers, result.layout.settings);
     showReport([
       changes.length ? `Apply will make ${changes.length} change(s):` : '✓ Same layers and values as now: Apply changes nothing in the layers.',
+      ...result.report.filter((line) => line.startsWith('✗')),
       ...changes
     ], true);
   }, 300);
+}
+
+const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+
+/** Read a .json file (or a saved chat reply) into the text box, as if it had been pasted. */
+async function loadImportFile(files) {
+  const list = [...(files || [])];
+  // Claude may deliver the layout together with a text file of changes: the .json wins
+  const file = list.find((f) => /\.json$/i.test(f.name)) || list.find((f) => /\.(txt|md)$/i.test(f.name));
+  if (!file) {
+    if (list.length) showReport([`✗ "${list[0].name}" is not a .json, .txt or .md file.`], false);
+    return;
+  }
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    showReport([`✗ "${file.name}" is too large for a layout (${Math.round(file.size / 1048576)} MB).`], false);
+    return;
+  }
+  try {
+    ui.text.value = await file.text();
+  } catch (err) {
+    showReport([`✗ Could not read "${file.name}": ${err.message}`], false);
+    return;
+  }
+  if (!ui.text.value.trim()) {
+    showReport([`✗ "${file.name}" is empty.`], false);
+    return;
+  }
+  previewImport();
+}
+
+function wireImportFile() {
+  ui.fileBtn.addEventListener('click', () => ui.file.click());
+  ui.file.addEventListener('change', async () => {
+    await loadImportFile(ui.file.files);
+    ui.file.value = ''; // so the same file can be picked again
+  });
+  ui.modal.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    ui.text.classList.add('drag-over');
+  });
+  ui.modal.addEventListener('dragleave', () => ui.text.classList.remove('drag-over'));
+  ui.modal.addEventListener('drop', (e) => {
+    ui.text.classList.remove('drag-over');
+    if (!e.dataTransfer?.files?.length) return; // dragged text goes into the box as usual
+    e.preventDefault();
+    loadImportFile(e.dataTransfer.files);
+  });
 }
 
 function closeImport() {
@@ -795,13 +1099,14 @@ function undoImport() {
 export function initClaudeBridge() {
   for (const [key, id] of Object.entries({
     modal: 'claudeImportModal', text: 'claudeImportText', report: 'claudeImportReport', assets: 'claudeImportAssets',
-    apply: 'claudeImportApply', undo: 'claudeImportUndo', close: 'claudeImportClose'
+    apply: 'claudeImportApply', undo: 'claudeImportUndo', close: 'claudeImportClose',
+    file: 'claudeImportFile', fileBtn: 'claudeImportFileBtn'
   })) {
     ui[key] = document.getElementById(id);
   }
-  document.getElementById('btnCopyForClaude').addEventListener('click', () => copyForClaude('new'));
-  document.getElementById('btnRefineWithClaude').addEventListener('click', () => copyForClaude('refine'));
+  initPromptDialog();
   ui.text.addEventListener('input', previewImport);
+  wireImportFile();
   document.getElementById('btnImportFromClaude').addEventListener('click', openImport);
   ui.apply.addEventListener('click', applyImport);
   ui.undo.addEventListener('click', undoImport);

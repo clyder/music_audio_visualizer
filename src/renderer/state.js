@@ -219,6 +219,40 @@ export function makeLayer(type, overrides = {}) {
   };
 }
 
+/** One coordinate of a layer's path at time t: straight lines between points, held at both ends. */
+function pathValue(path, key, t, fallback) {
+  let prev = null;
+  for (const p of path) {
+    if (!Number.isFinite(p[key])) continue;
+    if (p.t > t) {
+      if (!prev) return p[key];
+      return prev[key] + (p[key] - prev[key]) * ((t - prev.t) / (p.t - prev.t));
+    }
+    prev = p;
+  }
+  return prev ? prev[key] : fallback;
+}
+
+/** Where a layer is at `t` seconds into the song: its own x/y, or a point along its path. */
+export function layerPosition(layer, t) {
+  if (!layer.path?.length) return { x: layer.x, y: layer.y };
+  return { x: pathValue(layer.path, 'x', t, layer.x), y: pathValue(layer.path, 'y', t, layer.y) };
+}
+
+/** Move a layer to x/y; a path moves along by the same distance. `from` is where it started. */
+export function placeLayer(layer, x, y, from = { x: layer.x, y: layer.y, path: layer.path }) {
+  if (from.path?.length) {
+    const shift = (v, d) => Math.round((v + d) * 10000) / 10000;
+    layer.path = from.path.map((p) => ({
+      ...p,
+      ...(Number.isFinite(p.x) ? { x: shift(p.x, x - from.x) } : {}),
+      ...(Number.isFinite(p.y) ? { y: shift(p.y, y - from.y) } : {})
+    }));
+  }
+  layer.x = x;
+  layer.y = y;
+}
+
 /** Rebuilds a layer from saved data, filling in any fields added since the layout was saved. */
 export function restoreLayer(saved) {
   if (!saved || !LAYER_DEFAULTS[saved.type]) return null;

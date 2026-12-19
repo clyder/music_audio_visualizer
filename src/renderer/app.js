@@ -5,8 +5,8 @@ import { el } from './dom.js';
 import { FFT_SIZE, createAnalysisState, analyzeWindow, decayAnalysis } from './analysis.js';
 import { createRuntime, renderScene, videoUrlFor } from './scene.js';
 import { pauseUnusedPreviewVideos } from './video.js';
-import { wireTransport, sampleLiveAudio, filePlaybackTime, updateTransportUI, updateSeekUI } from './audio-engine.js';
-import { wireEditor, refreshEditor, clearSolo } from './editor.js';
+import { wireTransport, sampleLiveAudio, filePlaybackTime, songPosition, updateTransportUI, updateSeekUI } from './audio-engine.js';
+import { wireEditor, refreshEditor, clearSolo, updatePathBoxes } from './editor.js';
 import { initCredits } from './credits.js';
 import { initMedia } from './media.js';
 import { initLayouts } from './layouts.js';
@@ -72,10 +72,12 @@ function tick(nowMs) {
   const sources = fileTime !== null && state.sourceTimeline && state.sourceTrackKey === state.track?.key
     ? { timeline: state.sourceTimeline, t: fileTime }
     : null;
-  const frame = { t: previewClock, dt, analysis: liveAnalysis, isExport: false, sources };
+  // Layer paths follow the song position, so they also stand still while the song is paused
+  const frame = { t: previewClock, songT: songPosition() ?? previewClock, dt, analysis: liveAnalysis, isExport: false, sources };
   renderScene(previewCtx, liveRuntime, scene, frame);
   // Kept for picking layers by their pixels on the stage (pick.js)
   state.live.lastFrame = frame;
+  updatePathBoxes();
   pauseUnusedPreviewVideos(new Set(state.layers
     .filter((l) => l.visible && l.type === 'video')
     .map((l) => videoUrlFor(l, state.metadata))));
