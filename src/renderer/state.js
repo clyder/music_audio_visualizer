@@ -34,6 +34,8 @@ export const SUPERSCOPE_PRESETS = {
     fy: 'sin(n * PI * 6 - t * 2.4) * (0.28 + m * 0.34) + v * (0.26 + b * 0.24)'
   },
   // --- Classic AVS-style shapes (i = n = 0..1 along the scope) ---
+  // Spiral and 3D Scope Dish are adapted from Winamp AVS's own examples (Copyright 2005
+  // Nullsoft, Inc., BSD license, see THIRD-PARTY-NOTICES.md)
   'avs-spiral': {
     label: 'AVS Spiral',
     fx: 'cos(t * 0.8 + i * PI * 4) * (i * 0.9 + v * 0.2)',

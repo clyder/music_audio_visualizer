@@ -1,36 +1,54 @@
 # SID & Paula Studio
 
-A desktop music visualizer for **Commodore 64 and Amiga game music remixes**. Load an MP3,
-stack animated layers on a 16:9 stage, and export a finished video for YouTube, faster than real
-time.
+A desktop music visualizer and video maker. Load a song, stack animated layers on a 16:9 stage, and
+export a finished video for YouTube.
 
-Built with Electron. Windows portable build.
+It was made for **Commodore 64 and Amiga game music remixes** (SID and Paula are the sound chips of
+those two machines), and the look and built-in sprites come from that world. Nothing in it depends
+on that music though: **it works with any song**, in any genre. See
+[Using it for other music](docs/GUIDE.md#using-it-for-other-music).
+
+![A frame made with SID & Paula Studio: spectrum, circular scope, superscope and pixel sprites over a neon grid](docs/images/stage.png)
+
+## Download
+
+Get the portable Windows exe (64-bit) from the
+[latest release](https://github.com/clyder/music_audio_visualizer/releases/latest). There is nothing
+to install: put it in a folder of its own and run it. It creates a `media` folder next to itself for
+your songs, images, layouts and finished videos.
+
+The exe is not code-signed, so Windows may show a SmartScreen warning the first time.
+
+## Quick start
+
+1. Put your songs in `media/tracks`, then pick one in the **Media Folder** tab (or use
+   **📂 Load Audio**).
+2. Add and arrange layers: spectrum, scopes, sprites, starfield, smoke, title and more.
+3. Choose what each layer reacts to: the kick, the bass, the melody, the beat.
+4. Fill in the **Song Credits** tab.
+5. Press **⬇ Export Video**. The result is in `media/exports`.
+
+No song at hand? Press **♪ Synth Loop** to try everything with a built-in tune.
+
+**[Read the user guide](docs/GUIDE.md)** for a full example workflow and an explanation of every option.
+
+![The app: layers on the left, the stage in the middle, the inspector on the right](docs/images/app.png)
 
 ## Features
 
-- **Layers:** backdrop with floor grid and horizon, starfield, smoke/fog, spectrum,
-  oscilloscope, superscope (formula-driven scopes), pixel sprites (built-in C64/Amiga art),
-  image sprites (PNG/GIF/SVG, frame sequences), sprite paths over time, gameplay video, track title and song credits.
-- **Music reactivity:** each layer picks a frequency range on the "Reacts To" graph, a source
-  (full mix / percussive / harmonic / center / melody) and a mode (level, hits, beat). Song
-  analysis finds the song's own kick, bass, lead and hi-hat zones.
-- **Beat and melody tracking** with [Essentia](https://essentia.upf.edu) (essentia.js), run in a
-  worker.
-- **Look:** glow, floor reflections, blend modes, opacity, hop/scale/tilt on the beat, CRT
-  scanlines.
-- **Editing:** drag and resize on the stage, Canvas Stack with drag reorder and solo, pixel-based
-  picking (clicks go to what is actually drawn), right-click list of layers under the pointer,
-  undo/redo (Ctrl+Z / Ctrl+Y), Esc to deselect.
-- **Layouts:** save and load layouts, optionally with their song and credits; the last session
-  is restored on start.
-- **Song credits:** track, game, composer, system/year, remixer and a link to the original tune,
-  remembered per song; one-click YouTube description text.
-- **Export:** MP4 (H.264 + AAC) or WebM (VP9 + Opus), 720p/1080p/1440p, 30/60 fps, 2× or 3×
-  supersampled antialiasing resolved on the GPU, hardware encoding. Batch queue for several
-  songs: add them one by one or all saved layouts at once, optionally with the same export
-  settings for the whole list.
-- **Claude bridge:** copy a prompt describing the song and current layout, paste Claude's reply
-  (or open its .json file) back to build a new layout or refine the current one; changes are listed before they apply.
+- **Layers:** backdrop with floor grid, starfield, smoke, spectrum, oscilloscope, formula-driven
+  superscopes, pixel sprites, images and animations, gameplay video, track title and song credits.
+- **Reacts to the music:** every layer has its own frequency curve, and can follow the drums, the
+  harmonic part, the center of the mix or the melody, by level, by hits or on the beat.
+- **Song analysis:** tempo, beats and melody, plus the song's own kick, bass, lead and hi-hat ranges.
+- **Look:** glow, floor reflections, blend modes, CRT scanlines, movement on the beat.
+- **Editing:** drag and resize on the stage, solo, right-click layer list, undo/redo.
+- **Layouts:** save a look, with or without its song, and reuse it.
+- **Export:** MP4 or WebM, 720p to 1440p, 30 or 60 fps, up to 3× antialiasing. Frames are rendered one
+  by one, so a slow PC takes longer but never drops frames.
+- **Batch:** queue several songs, or all saved layouts at once, and export them in one go.
+- **Claude bridge (optional):** copy a prompt into a [Claude](https://claude.ai) chat and import the
+  layout it designs. The app has no account or API key and sends nothing to Claude by itself.
 
 ## Running from source
 
@@ -41,40 +59,51 @@ npm install
 npm start
 ```
 
-## Building the portable exe
+To build the portable exe, run `npm run dist`. It is written to
+`dist/SID-Paula-Studio-1.1.1-portable.exe`.
 
-```powershell
-npm run dist
-```
+When running from source, the app uses `./media` in the project if it exists, otherwise `../media`.
 
-The exe is written to `dist/SID-Paula-Studio-1.1.0-portable.exe`.
+## How it was made
 
-## The media folder
+This app is fully "vibe coded": the code was written by AI, first with Google Gemini and then with
+Anthropic's Claude. The ideas, direction and testing are by [clyder](https://github.com/clyder).
 
-The app reads and writes a `media` folder, which is **not** part of this repository:
+## Credits
 
-- Running from source: `./media` in the project, or `../media` when the code lives in a
-  sub-folder next to the exe (for example `<app>/_src` and `<app>/media`).
-- Portable exe: `media` next to the exe.
+**Software in the app**
 
-```text
-media/
-  tracks/          songs (MP3 etc.), sub-folders allowed
-  sprites/         images for image sprites, sub-folders allowed
-  videos/          gameplay clips
-  layouts/         saved layouts (.autosave.json is the last session)
-  exports/         rendered videos
-  track-info.json  song credits per track
-  render-queue.json
-```
+| Project | Used for | License |
+| --- | --- | --- |
+| [Essentia / essentia.js](https://mtg.github.io/essentia.js/) by the Music Technology Group, Universitat Pompeu Fabra | Beat tracking and melody detection | AGPL-3.0 |
+| [Mediabunny](https://mediabunny.dev) by Vanilagy | Writing MP4 and WebM files, reading gameplay clips | MPL-2.0 |
+| [@mediabunny/aac-encoder](https://mediabunny.dev/guide/extensions/aac-encoder) by Vanilagy, built on [FFmpeg](https://ffmpeg.org) | AAC audio | MPL-2.0, FFmpeg part LGPL-2.1 or later |
+| [Electron](https://www.electronjs.org) | The desktop app itself | MIT |
 
-Sprites and videos in a folder named after the game (for example `sprites/Turbo Outrun/`) are
-matched to its songs automatically.
+The exe is built with [electron-builder](https://www.electron.build) (MIT).
 
-## Third-party software and license
+**Ideas and inspiration**
 
-Uses Essentia / essentia.js (AGPL-3.0), mediabunny and @mediabunny/aac-encoder (MPL-2.0) and
-Electron (MIT). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- **Winamp AVS** (Advanced Visualization Studio) by Justin Frankel and Nullsoft: the superscope, where a
+  shape is drawn by x/y formulas, is its idea. The *AVS Spiral* and *AVS 3D Scope Dish* presets are
+  adapted from examples that came with AVS; the other presets named *AVS* follow its style. No other
+  AVS code is used.
+- **Amiga Boing Ball** by Dale Luck and R.J. Mical: the model for the ball sprite.
+- **Harmonic/percussive separation** by median filtering (Derry FitzGerald, 2010): the idea behind the
+  drums and harmonic sources.
+- **Butterfly curve** by Temple H. Fay: the formula behind the superscope preset of that name.
+- The composers and the C64 and Amiga scenes, whose music is the reason this exists.
 
-Because Essentia is AGPL-3.0, anyone who receives the app is entitled to its complete source
+Full notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE), the same license as Essentia, which the app
+includes. You may use, change and share the app; if you share it, include or offer the complete source
 code under the same license.
+
+The license covers the app, not what you put into it. You need the right to use any songs, logos,
+images and gameplay clips in the videos you publish.
+
+This is a fan project. It is not affiliated with or endorsed by the owners of the Commodore, Amiga or
+Winamp names, or by any game publisher.
