@@ -256,7 +256,7 @@ function setupMediaWatcher() {
     watcher = fs.watch(MEDIA_DIR, { persistent: false, recursive: true }, (_eventType, filename) => {
       const rel = String(filename || '').split(path.sep).join('/');
       // Our own bookkeeping files and in-progress exports should not trigger rescans
-      if (rel.startsWith('layouts') || rel === 'track-info.json' || rel === 'render-queue.json') return;
+      if (rel.startsWith('layouts') || rel === 'track-info.json' || rel.startsWith('render-queue.json')) return;
       if (activeExportPaths.has(path.join(MEDIA_DIR, rel))) return;
       if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
       watchDebounceTimer = setTimeout(() => {
@@ -582,7 +582,12 @@ ipcMain.handle('trackInfo:write', async (_event, key, info) => {
 // ---------------------------------------------------------------------------
 // IPC: render queue (media/render-queue.json)
 // ---------------------------------------------------------------------------
+// With every saved layout in it the queue is several MB, so saves can overlap: they run one at
+// a time, and the file is only replaced once the new one is complete.
+let queueWrites = Promise.resolve();
+
 ipcMain.handle('queue:read', async () => {
+  await queueWrites.catch(() => {});
   try {
     return JSON.parse(await fs.promises.readFile(QUEUE_FILE, 'utf8'));
   } catch {
@@ -591,8 +596,14 @@ ipcMain.handle('queue:read', async () => {
 });
 
 ipcMain.handle('queue:write', async (_event, jobs) => {
-  ensureMediaDirectories();
-  await fs.promises.writeFile(QUEUE_FILE, JSON.stringify(jobs, null, 2), 'utf8');
+  const write = async () => {
+    ensureMediaDirectories();
+    const temp = `${QUEUE_FILE}.tmp`;
+    await fs.promises.writeFile(temp, JSON.stringify(jobs), 'utf8');
+    await fs.promises.rename(temp, QUEUE_FILE);
+  };
+  queueWrites = queueWrites.catch(() => {}).then(write);
+  await queueWrites;
   return true;
 });
 

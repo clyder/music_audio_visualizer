@@ -27,7 +27,8 @@ Built with Electron. Windows portable build.
   remembered per song; one-click YouTube description text.
 - **Export:** MP4 (H.264 + AAC) or WebM (VP9 + Opus), 720p/1080p/1440p, 30/60 fps, 2× or 3×
   supersampled antialiasing resolved on the GPU, hardware encoding. Batch queue for several
-  songs.
+  songs: add them one by one or all saved layouts at once, optionally with the same export
+  settings for the whole list.
 - **Claude bridge:** copy a prompt describing the song and current layout, paste Claude's reply
   (or open its .json file) back to build a new layout or refine the current one; changes are listed before they apply.
 

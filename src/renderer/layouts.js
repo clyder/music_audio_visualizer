@@ -51,7 +51,7 @@ export function serializeLayout(name) {
 const isAbsolutePath = (p) => /^[a-zA-Z]:[\\/]|^\\\\/.test(String(p || ''));
 
 /** Find a layout's song again: in media/tracks, or at its full path for files from elsewhere. */
-async function resolveSong(song) {
+export async function resolveSong(song) {
   if (!song?.path) return null;
   const local = state.media.tracks.find((t) => t.relPath === song.path);
   if (local) return { name: local.name, url: local.url, key: local.relPath };

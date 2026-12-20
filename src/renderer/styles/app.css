@@ -916,6 +916,29 @@ input[type="color"] {
 .batch-results .run { color: var(--cyan); }
 
 /* Render queue */
+.queue-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.queue-override {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.queue-override-selects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.queue-override-selects select {
+  width: auto;
+}
+
 .queue-current {
   display: flex;
   align-items: center;

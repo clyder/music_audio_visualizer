@@ -3,14 +3,19 @@
 // Workflow: load a song, set up its look, credits and export settings, then "Add current to
 // queue". Each queue entry is a full snapshot (song + layers + credits + export settings), so
 // every song can look different. "Export queue" renders all unfinished entries in order.
+// "Add all saved layouts" makes one entry per saved layout, with the song it was saved with.
+// "Same export settings for all songs" exports the whole list with one set of settings; the
+// entries keep their own.
 // The queue is saved to media/render-queue.json and survives restarts.
 
-import { state } from './state.js';
+import { state, restoreLayer, defaultExportSettings } from './state.js';
 import { el, setStatus, formatTime, prettifyFilename } from './dom.js';
-import { syncMetadataInputs } from './credits.js';
+import { syncMetadataInputs, creditsForTrack, hasSavedCredits } from './credits.js';
 import { pausePlayback, loadTrack } from './audio-engine.js';
-import { applyLayout } from './layouts.js';
+import { applyLayout, resolveSong } from './layouts.js';
 import { renderTrackToFile, describeSettings, ExportCancelled } from './exporter.js';
+import { createRuntime, renderScene, spriteUrlsFor } from './scene.js';
+import { waitForImages } from './sprites.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {};
@@ -20,6 +25,68 @@ let queue = [];
 let run = null; // { stopAfter, job } while the queue is exporting
 /** Queue entry that was loaded into the editor with ⟲ (adding again updates it) */
 let editingId = null;
+
+// ---------------------------------------------------------------------------
+// One set of export settings for the whole list
+// ---------------------------------------------------------------------------
+const OVERRIDE_KEY = 'batchExportOverride';
+/** Export setting → the top bar's select with the same choices */
+const SETTING_SELECTS = {
+  res: 'exportResSelect', fps: 'exportFpsSelect', format: 'exportFormatSelect',
+  quality: 'exportQualitySelect', aa: 'exportAaSelect'
+};
+/** settings is null until the override is used for the first time */
+let override = { on: false, settings: null };
+
+/** The settings an entry will be exported with. */
+function settingsFor(job) {
+  return override.on ? override.settings : job.settings;
+}
+
+function saveOverride() {
+  try { localStorage.setItem(OVERRIDE_KEY, JSON.stringify(override)); } catch { /* not essential */ }
+}
+
+function initOverride() {
+  for (const [key, id] of Object.entries(SETTING_SELECTS)) {
+    const select = $(id).cloneNode(true);
+    select.removeAttribute('id');
+    select.dataset.setting = key;
+    select.addEventListener('change', () => {
+      override.settings[key] = key === 'fps' ? Number(select.value) : select.value;
+      saveOverride();
+      renderQueue();
+    });
+    ui.overrideSelects.appendChild(select);
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(OVERRIDE_KEY));
+    if (saved?.settings) {
+      const settings = defaultExportSettings();
+      for (const select of ui.overrideSelects.children) {
+        const key = select.dataset.setting;
+        const value = saved.settings[key];
+        if ([...select.options].some((o) => o.value === String(value))) settings[key] = value;
+      }
+      override = { on: Boolean(saved.on), settings };
+    }
+  } catch { /* start without an override */ }
+  ui.override.addEventListener('change', () => {
+    override.on = ui.override.checked;
+    override.settings ||= { ...state.exportSettings };
+    saveOverride();
+    renderQueue();
+  });
+}
+
+function renderOverride() {
+  ui.override.checked = override.on;
+  const shown = override.settings || state.exportSettings;
+  for (const select of ui.overrideSelects.children) {
+    select.value = String(shown[select.dataset.setting]);
+    select.disabled = !override.on;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Persistence
@@ -101,6 +168,8 @@ function addCurrentToQueue() {
   }
   if (index >= 0) {
     job.id = queue[index].id;
+    // Changed by hand: "Add all saved layouts" leaves this entry alone from now on
+    if (queue[index].layout) Object.assign(job, { layout: queue[index].layout, edited: true });
     queue[index] = job;
     setStatus(`Updated "${job.metadata.trackName}" in the render queue`);
   } else {
@@ -110,6 +179,145 @@ function addCurrentToQueue() {
   editingId = job.id;
   saveQueue();
   renderQueue();
+}
+
+// ---------------------------------------------------------------------------
+// Adding all saved layouts
+// ---------------------------------------------------------------------------
+/** Length of an audio file in seconds, or null if it can't be read. */
+function audioDuration(url) {
+  return new Promise((resolve) => {
+    const audio = new Audio();
+    const finish = (value) => {
+      clearTimeout(timer);
+      audio.onloadedmetadata = audio.onerror = null;
+      audio.removeAttribute('src');
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 8000);
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) ? audio.duration : null);
+    audio.onerror = () => finish(null);
+    audio.src = url;
+  });
+}
+
+/** A still of a layout that is not open (video layers are left out). */
+async function layoutThumbnail(layers, metadata, crtScanlines) {
+  const frame = state.live?.lastFrame;
+  if (!frame) return '';
+  try {
+    const shown = layers.filter((l) => l.visible && l.type !== 'video');
+    await waitForImages(shown.filter((l) => l.type === 'image-sprite').flatMap((l) => spriteUrlsFor(l, metadata)), 4000);
+    const big = document.createElement('canvas');
+    big.width = 640;
+    big.height = 360;
+    renderScene(big.getContext('2d'), createRuntime(), { layers: shown, metadata, crtScanlines },
+      { ...frame, t: 20, songT: 20, dt: 0, sources: null });
+    const small = document.createElement('canvas');
+    small.width = 192;
+    small.height = 108;
+    const g = small.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(big, 0, 0, small.width, small.height);
+    return small.toDataURL('image/jpeg', 0.75);
+  } catch {
+    return '';
+  }
+}
+
+/** Queue entry for a saved layout, or an Error with the reason it can't be exported. */
+async function snapshotLayout(name) {
+  const data = await window.studioAPI.layouts.read(name);
+  const layers = Array.isArray(data?.layers) ? data.layers.map(restoreLayer).filter(Boolean) : [];
+  if (layers.length === 0) throw new Error('has no layers');
+  if (!data.media?.track) throw new Error('saved without a song');
+  const track = await resolveSong(data.media.track);
+  if (!track) throw new Error('song not found');
+
+  // Same rule as "Load + song": credits saved for the song are newer than the layout's copy
+  const metadata = creditsForTrack(track, data.channelCredit || state.metadata.remixer);
+  if (data.media.credits && !hasSavedCredits(track)) {
+    for (const [key, value] of Object.entries(data.media.credits)) {
+      if (typeof value === 'string') metadata[key] = value;
+    }
+  }
+  const crtScanlines = data.settings?.crtScanlines ?? state.crtScanlines;
+  const [duration, thumb] = await Promise.all([
+    audioDuration(track.url),
+    layoutThumbnail(layers, metadata, crtScanlines)
+  ]);
+  return {
+    id: `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    addedAt: new Date().toISOString(),
+    layout: name,
+    layoutSavedAt: data.savedAt || '',
+    track,
+    metadata,
+    layers: layers.map(({ id: _id, ...rest }) => rest),
+    crtScanlines,
+    settings: { ...state.exportSettings, ...data.settings?.export },
+    duration,
+    thumb,
+    status: 'pending'
+  };
+}
+
+function showNote(text) {
+  ui.note.textContent = text;
+  ui.note.classList.toggle('hidden', !text);
+}
+
+/**
+ * One entry per saved layout. Layouts already in the list are refreshed in place, except
+ * entries changed by hand and ones exported since the layout was last saved.
+ */
+async function addAllLayouts() {
+  ui.addLayouts.disabled = true;
+  ui.start.disabled = true;
+  const jobs = [];
+  const skipped = [];
+  try {
+    const names = await window.studioAPI.layouts.list();
+    for (const [i, name] of names.entries()) {
+      showNote(`Reading layout ${i + 1} of ${names.length}: ${name}…`);
+      try {
+        jobs.push(await snapshotLayout(name));
+      } catch (err) {
+        skipped.push(`${name} (${err.message})`);
+      }
+    }
+    const counts = { added: 0, updated: 0, edited: 0, done: 0 };
+    for (const job of jobs) {
+      const index = queue.findIndex((j) => j.layout === job.layout);
+      const old = queue[index];
+      if (!old) {
+        queue.push(job);
+        counts.added++;
+      } else if (old.edited) {
+        counts.edited++;
+      } else if (old.status === 'done' && old.layoutSavedAt === job.layoutSavedAt) {
+        counts.done++;
+      } else {
+        queue[index] = { ...job, id: old.id };
+        counts.updated++;
+      }
+    }
+    saveQueue();
+    const parts = [
+      counts.added && `${counts.added} added`,
+      counts.updated && `${counts.updated} refreshed`,
+      counts.edited && `${counts.edited} kept as you changed them`,
+      counts.done && `${counts.done} already exported`,
+      skipped.length && `skipped: ${skipped.join(', ')}`
+    ].filter(Boolean);
+    showNote(parts.length ? `Saved layouts: ${parts.join(' • ')}` : 'There are no saved layouts yet.');
+  } catch (err) {
+    showNote(`Could not read the saved layouts: ${err.message}`);
+  } finally {
+    ui.addLayouts.disabled = false;
+    renderQueue();
+  }
 }
 
 /** Put a queue entry back into the editor: its song, layers, credits and export settings. */
@@ -178,9 +386,10 @@ function iconButton(text, title, onClick, disabled = false) {
 
 function renderQueue() {
   renderCurrent();
+  renderOverride();
   ui.list.innerHTML = '';
   if (queue.length === 0) {
-    ui.list.innerHTML = '<div class="media-empty">The queue is empty. Load a song, style it, then click “Add current to queue”.</div>';
+    ui.list.innerHTML = '<div class="media-empty">The queue is empty. Load a song, style it, then click “Add current to queue”, or add all your saved layouts.</div>';
   }
 
   queue.forEach((job, index) => {
@@ -200,10 +409,12 @@ function renderQueue() {
     const sub1 = document.createElement('div');
     sub1.className = 'queue-sub';
     sub1.textContent = [job.metadata.game, job.metadata.systemYear].filter(Boolean).join(' • ') || job.track.name;
+    if (job.layout) sub1.textContent += ` • layout “${job.layout}”${job.edited ? ' (changed)' : ''}`;
     const sub2 = document.createElement('div');
     sub2.className = 'queue-sub';
     const layers = job.layers.filter((l) => l.visible !== false).length;
-    sub2.textContent = `${describeSettings(job.settings)} • ${layers} layers${job.duration ? ` • ${formatTime(job.duration)}` : ''}`;
+    sub2.textContent = `${describeSettings(settingsFor(job))} • ${layers} layers${job.duration ? ` • ${formatTime(job.duration)}` : ''}`;
+    if (override.on) sub2.title = `Its own settings: ${describeSettings(job.settings)}`;
     if (job.result?.filename) sub2.textContent += ` • ${job.result.filename}`;
     if (job.error) sub2.textContent += ` • ${job.error}`;
     info.append(title, sub1, sub2);
@@ -237,7 +448,7 @@ function renderQueue() {
   ui.summary.textContent = queue.length
     ? `${queue.length} in queue • ${todo.length} to export${seconds ? ` • ${formatTime(seconds)} of audio` : ''}`
     : '';
-  ui.start.disabled = todo.length === 0;
+  ui.start.disabled = todo.length === 0 || ui.addLayouts.disabled;
   ui.start.textContent = `⬇ Export queue (${todo.length})`;
   ui.clearDone.disabled = !queue.some((j) => j.status === 'done');
 }
@@ -249,6 +460,7 @@ function openQueue() {
     return;
   }
   pausePlayback();
+  if (!ui.addLayouts.disabled) showNote('');
   ui.title.textContent = 'Render Queue';
   ui.queueView.classList.remove('hidden');
   ui.runView.classList.add('hidden');
@@ -326,7 +538,7 @@ async function startQueue() {
     else if (i > 0) eta = ` • ~${formatTime((elapsed / i) * (jobs.length - i))} left`;
     ui.overallText.textContent = `Song ${i + 1} of ${jobs.length} • ${counts.done} done, ${counts.failed} failed${eta}`;
     setBar(ui.overallFill, i / jobs.length);
-    ui.currentTrack.textContent = `${title} — ${describeSettings(entry.settings)}`;
+    ui.currentTrack.textContent = `${title} — ${describeSettings(settingsFor(entry))}`;
     setBar(ui.trackFill, 0);
     ui.trackStats.textContent = '';
     const line = addResult('run', `▶ [${i + 1}/${jobs.length}] ${title} …`);
@@ -340,7 +552,7 @@ async function startQueue() {
         metadata: entry.metadata,
         layers: entry.layers,
         crtScanlines: entry.crtScanlines,
-        settings: entry.settings,
+        settings: { ...settingsFor(entry) },
         job,
         onProgress: ({ fraction, text, stats = '' }) => {
           setBar(ui.trackFill, fraction);
@@ -406,7 +618,8 @@ export async function initBatch() {
     modal: 'batchModal', title: 'batchTitle',
     queueView: 'batchQueueView', runView: 'batchRunView',
     currentThumb: 'queueCurrentThumb', currentTitle: 'queueCurrentTitle', currentSpec: 'queueCurrentSpec',
-    addCurrent: 'queueAddCurrent', list: 'queueList', summary: 'queueSummary',
+    addCurrent: 'queueAddCurrent', addLayouts: 'queueAddLayouts', note: 'queueNote',
+    override: 'queueOverride', overrideSelects: 'queueOverrideSelects', list: 'queueList', summary: 'queueSummary',
     clearDone: 'queueClearDone', close: 'queueClose', start: 'queueStart',
     overallText: 'batchOverallText', overallFill: 'batchOverallFill',
     currentTrack: 'batchCurrentTrack', trackFill: 'batchTrackFill', trackStats: 'batchTrackStats',
@@ -418,6 +631,8 @@ export async function initBatch() {
 
   el.btnBatchExport.addEventListener('click', openQueue);
   ui.addCurrent.addEventListener('click', addCurrentToQueue);
+  ui.addLayouts.addEventListener('click', addAllLayouts);
+  initOverride();
   ui.close.addEventListener('click', closeQueue);
   ui.start.addEventListener('click', startQueue);
   ui.clearDone.addEventListener('click', () => {

@@ -419,8 +419,16 @@
             <div id="queueCurrentTitle" class="modal-track"></div>
             <div id="queueCurrentSpec" class="modal-spec"></div>
           </div>
-          <button id="queueAddCurrent" class="accent-cyan">＋ Add current to queue</button>
+          <div class="queue-add">
+            <button id="queueAddCurrent" class="accent-cyan">＋ Add current to queue</button>
+            <button id="queueAddLayouts" title="Add every saved layout together with the song it was saved with">＋ Add all saved layouts</button>
+          </div>
         </div>
+        <div class="queue-override">
+          <label class="batch-check" title="Export every song in the list with these settings. Each entry still remembers its own, for when you turn this off."><input id="queueOverride" type="checkbox" /> Same export settings for all songs</label>
+          <span id="queueOverrideSelects" class="queue-override-selects"></span>
+        </div>
+        <div id="queueNote" class="meta-note hidden"></div>
         <div id="queueList" class="queue-list"></div>
         <div class="meta-note">Each entry keeps its own song, layout, credits and export settings. ⟲ loads an entry back into the editor so you can change it; adding it again then updates that entry. The queue is saved and survives restarts.</div>
         <div class="modal-actions">
