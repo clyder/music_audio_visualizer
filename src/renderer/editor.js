@@ -1,6 +1,6 @@
 // Layer editor: layer stack list, inspector panel, and drag/resize overlay on the stage.
 
-import { state, makeLayer, newLayerId, getSelectedLayer, layerPosition, placeLayer, creditsFontSize, creditsHeightFor, SUPERSCOPE_PRESETS } from './state.js';
+import { state, makeLayer, newLayerId, getSelectedLayer, layerPosition, placeLayer, creditsLayout, creditsMinHeight, SUPERSCOPE_PRESETS } from './state.js';
 import { PIXEL_SPRITE_DEFS, pixelArtFrames, normalizeSvg } from './sprites.js';
 import { compileScopeFormula, glowColorFor, depthCurveAt, DEFAULT_DEPTH_CURVE } from './scene.js';
 import { el, setStatus, escapeHtml, emit } from './dom.js';
@@ -516,16 +516,17 @@ function makeRange(min, max, step, value, onChange) {
 }
 
 /**
- * Font size slider of a credits card. The box grows when the text needs more room (upwards at
- * the bottom of the frame) and goes back to its own size when the slider is moved back.
+ * Font size slider of a credits card. The lines move closer together to keep the box as it is.
+ * The box only grows when even tight lines don't fit (upwards at the bottom of the frame), and
+ * goes back to its own size when the slider is moved back.
  */
 function makeCreditsFontSize(layer) {
   let own = null; // the box before this slider changed it
   let last = null; // the box as this slider left it
-  return makeRange(10, 60, 1, Math.round(creditsFontSize(layer)), (size) => {
+  return makeRange(10, 60, 1, Math.round(creditsLayout(layer).fontSize), (size) => {
     if (!last || layer.h !== last.h || layer.y !== last.y) own = { y: layer.y, h: layer.h };
     layer.fontSize = size;
-    const h = Math.max(own.h, creditsHeightFor(size));
+    const h = Math.max(own.h, creditsMinHeight(size));
     const bottom = Math.max(0.98, own.y + own.h);
     const y = Math.max(Math.min(own.y, 0), Math.min(own.y, bottom - h));
     placeLayer(layer, layer.x, y);

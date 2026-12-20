@@ -8,7 +8,7 @@ import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgD
 import { curveEnergyRaw, curveFluxRaw, smoothEnergy } from './analysis.js';
 import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt, beatAccents, effectiveCurve } from './sources.js';
 import { previewVideoFrame } from './video.js';
-import { layerPosition, creditsFontSize, CREDITS_PAD, CREDITS_ROWS } from './state.js';
+import { layerPosition, creditsLayout } from './state.js';
 
 /** Reference resolution all pixel sizes are designed for. */
 const BASE_W = 1280;
@@ -1135,7 +1135,9 @@ function renderTrackTitle(ctx, rc, layer, W, H, f) {
 
 function renderSongCredits(ctx, rc, layer, W, H, f) {
   const s = rc.scale;
-  const pad = CREDITS_PAD * s;
+  const card = creditsLayout(layer, H / s);
+  const padY = card.pad * s;
+  const pad = Math.max(7, card.pad) * s;
   const bgAlpha = Number(layer.bgAlpha ?? 0.68);
 
   ctx.fillStyle = `rgba(9, 13, 24, ${bgAlpha})`;
@@ -1147,8 +1149,8 @@ function renderSongCredits(ctx, rc, layer, W, H, f) {
   ctx.stroke();
 
   const m = f.metadata;
-  const lineH = (H - pad * 2) / CREDITS_ROWS;
-  const fontSize = Math.max(layer.fontSize > 0 ? 1 : 10, creditsFontSize(layer, H / s) * s);
+  const lineH = card.rowH * s;
+  const fontSize = Math.max(layer.fontSize > 0 ? 1 : 10, card.fontSize * s);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
@@ -1165,7 +1167,7 @@ function renderSongCredits(ctx, rc, layer, W, H, f) {
   const labelW = Math.max(88 * s, ctx.measureText('COMPOSER').width + fontSize * 0.6);
 
   rows.forEach(([label, val], idx) => {
-    const ry = -H / 2 + pad + lineH * (idx + 0.5);
+    const ry = -H / 2 + padY + lineH * (idx + 0.5);
     ctx.fillStyle = layer.colorB || '#ffb838';
     ctx.font = labelFont;
     ctx.fillText(label, -W / 2 + pad, ry);

@@ -188,7 +188,7 @@ const TYPE_FIELDS = {
     colorA: { kind: 'color', doc: 'text color' },
     colorB: { kind: 'color', doc: 'labels and border color' },
     bgAlpha: { kind: 'number', min: 0, max: 1, doc: 'card background opacity' },
-    fontSize: { kind: 'number', min: 0, max: 60, doc: 'text size, pixels at 720p (0 = automatic from the box height); the box needs h of at least (fontSize * 5 + 24) / 720, and enough w for the text' }
+    fontSize: { kind: 'number', min: 0, max: 60, doc: 'text size, pixels at 720p (0 = automatic from the box height); a roomy box has h of about (fontSize * 5 + 24) / 720, and enough w for the text' }
   }
 };
 

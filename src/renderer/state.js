@@ -255,19 +255,32 @@ export function placeLayer(layer, x, y, from = { x: layer.x, y: layer.y, path: l
 }
 
 // Song credits card: 4 rows inside a padded box (pixels at 720p)
-export const CREDITS_PAD = 12;
-export const CREDITS_ROWS = 4;
+const CREDITS_ROWS = 4;
+const CREDITS_PAD = 12;
+const CREDITS_MIN_PAD = 4;
 
-/** Text size of a credits card, in pixels at 720p. A chosen size shrinks if its row is too low. */
-export function creditsFontSize(layer, boxHeight = layer.h * 720) {
-  const rowH = (boxHeight - CREDITS_PAD * 2) / CREDITS_ROWS;
+/**
+ * Text size, edge space and row height of a credits card, in pixels at 720p.
+ * Text of a chosen size that needs more room first uses up the edge space and the space between
+ * the lines; it only gets smaller when the box is too low even for tightly packed lines.
+ */
+export function creditsLayout(layer, boxHeight = layer.h * 720) {
+  const rowH = Math.max(1, (boxHeight - CREDITS_PAD * 2) / CREDITS_ROWS);
   const chosen = Number(layer.fontSize) || 0;
-  return chosen > 0 ? Math.max(6, Math.min(chosen, rowH * 0.9)) : Math.min(24, rowH * 0.68);
+  if (chosen <= 0) return { fontSize: Math.min(24, rowH * 0.68), pad: CREDITS_PAD, rowH };
+
+  const fontSize = Math.max(6, Math.min(chosen, (boxHeight - CREDITS_MIN_PAD * 2) / CREDITS_ROWS));
+  if (rowH >= fontSize * 1.25) return { fontSize, pad: CREDITS_PAD, rowH };
+  // 1 = full edge space and 1.25 line spacing, 0 = tightest
+  const room = (boxHeight - CREDITS_MIN_PAD * 2 - fontSize * CREDITS_ROWS)
+    / ((CREDITS_PAD - CREDITS_MIN_PAD) * 2 + fontSize * 0.25 * CREDITS_ROWS);
+  const k = Math.max(0, room);
+  return { fontSize, pad: CREDITS_MIN_PAD + (CREDITS_PAD - CREDITS_MIN_PAD) * k, rowH: fontSize * (1 + 0.25 * k) };
 }
 
-/** Box height (fraction of the frame) that gives credits text of this size comfortable rows. */
-export function creditsHeightFor(fontSize) {
-  return ((fontSize / 0.8) * CREDITS_ROWS + CREDITS_PAD * 2) / 720;
+/** Lowest box (fraction of the frame) that can hold credits text of this size. */
+export function creditsMinHeight(fontSize) {
+  return (fontSize * CREDITS_ROWS + CREDITS_MIN_PAD * 2) / 720;
 }
 
 /** Rebuilds a layer from saved data, filling in any fields added since the layout was saved. */
