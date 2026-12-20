@@ -47,7 +47,7 @@ npm start
 npm run dist
 ```
 
-The exe is written to `dist/SID-Paula-Studio-1.0.0-portable.exe`.
+The exe is written to `dist/SID-Paula-Studio-1.1.0-portable.exe`.
 
 ## The media folder
 
