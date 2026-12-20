@@ -8,7 +8,7 @@ import { getPixelSpriteCanvas, getCustomImage, spriteFrame, pixelArtFrames, svgD
 import { curveEnergyRaw, curveFluxRaw, smoothEnergy } from './analysis.js';
 import { frameIndex, sourceLevelRaw, sourceFluxRaw, ensureMusic, beatAt, beatAccents, effectiveCurve } from './sources.js';
 import { previewVideoFrame } from './video.js';
-import { layerPosition } from './state.js';
+import { layerPosition, creditsFontSize, CREDITS_PAD, CREDITS_ROWS } from './state.js';
 
 /** Reference resolution all pixel sizes are designed for. */
 const BASE_W = 1280;
@@ -1135,7 +1135,7 @@ function renderTrackTitle(ctx, rc, layer, W, H, f) {
 
 function renderSongCredits(ctx, rc, layer, W, H, f) {
   const s = rc.scale;
-  const pad = 12 * s;
+  const pad = CREDITS_PAD * s;
   const bgAlpha = Number(layer.bgAlpha ?? 0.68);
 
   ctx.fillStyle = `rgba(9, 13, 24, ${bgAlpha})`;
@@ -1147,8 +1147,8 @@ function renderSongCredits(ctx, rc, layer, W, H, f) {
   ctx.stroke();
 
   const m = f.metadata;
-  const lineH = (H - pad * 2) / 4;
-  const fontSize = Math.max(10, Math.min(24 * s, lineH * 0.68));
+  const lineH = (H - pad * 2) / CREDITS_ROWS;
+  const fontSize = Math.max(layer.fontSize > 0 ? 1 : 10, creditsFontSize(layer, H / s) * s);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
@@ -1159,15 +1159,20 @@ function renderSongCredits(ctx, rc, layer, W, H, f) {
     ['SYSTEM', m.systemYear]
   ];
 
+  // The values start after the widest label, so big text needs a wider label column
+  const labelFont = `700 ${Math.round(fontSize * 0.85)}px "Cascadia Code", Consolas, monospace`;
+  ctx.font = labelFont;
+  const labelW = Math.max(88 * s, ctx.measureText('COMPOSER').width + fontSize * 0.6);
+
   rows.forEach(([label, val], idx) => {
     const ry = -H / 2 + pad + lineH * (idx + 0.5);
     ctx.fillStyle = layer.colorB || '#ffb838';
-    ctx.font = `700 ${Math.round(fontSize * 0.85)}px "Cascadia Code", Consolas, monospace`;
+    ctx.font = labelFont;
     ctx.fillText(label, -W / 2 + pad, ry);
 
     ctx.fillStyle = layer.colorA || '#edf2ff';
     ctx.font = `600 ${Math.round(fontSize)}px "Segoe UI", system-ui, sans-serif`;
-    ctx.fillText(val || '—', -W / 2 + pad + 88 * s, ry, W - pad * 2 - 92 * s);
+    ctx.fillText(val || '—', -W / 2 + pad + labelW, ry, Math.max(1, W - pad * 2 - labelW - 4 * s));
   });
 }
 

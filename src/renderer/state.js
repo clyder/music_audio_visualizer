@@ -197,7 +197,8 @@ const LAYER_DEFAULTS = {
     x: 0.04, y: 0.80, w: 0.52, h: 0.16,
     band: 'full', scaleReact: 0.03, hop: 4, glow: 10, tilt: 0,
     opacity: 0.96, blend: 'source-over',
-    colorA: '#edf2ff', colorB: '#ffb838', bgAlpha: 0.68
+    colorA: '#edf2ff', colorB: '#ffb838', bgAlpha: 0.68,
+    fontSize: 0 // px at 720p; 0 = automatic, from the box height
   }
 };
 
@@ -251,6 +252,22 @@ export function placeLayer(layer, x, y, from = { x: layer.x, y: layer.y, path: l
   }
   layer.x = x;
   layer.y = y;
+}
+
+// Song credits card: 4 rows inside a padded box (pixels at 720p)
+export const CREDITS_PAD = 12;
+export const CREDITS_ROWS = 4;
+
+/** Text size of a credits card, in pixels at 720p. A chosen size shrinks if its row is too low. */
+export function creditsFontSize(layer, boxHeight = layer.h * 720) {
+  const rowH = (boxHeight - CREDITS_PAD * 2) / CREDITS_ROWS;
+  const chosen = Number(layer.fontSize) || 0;
+  return chosen > 0 ? Math.max(6, Math.min(chosen, rowH * 0.9)) : Math.min(24, rowH * 0.68);
+}
+
+/** Box height (fraction of the frame) that gives credits text of this size comfortable rows. */
+export function creditsHeightFor(fontSize) {
+  return ((fontSize / 0.8) * CREDITS_ROWS + CREDITS_PAD * 2) / 720;
 }
 
 /** Rebuilds a layer from saved data, filling in any fields added since the layout was saved. */
