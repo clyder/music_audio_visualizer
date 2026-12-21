@@ -60,7 +60,7 @@ npm start
 ```
 
 To build the portable exe, run `npm run dist`. It is written to
-`dist/SID-Paula-Studio-1.1.1-portable.exe`.
+`dist/SID-Paula-Studio-1.1.2-portable.exe`.
 
 When running from source, the app uses `./media` in the project if it exists, otherwise `../media`.
 

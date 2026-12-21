@@ -1,6 +1,6 @@
 {
   "name": "sid-and-paula-studio",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "SID & Paula Studio - Commodore 64 and Amiga music remix visualizer and video exporter",
   "main": "main.js",
   "scripts": {
