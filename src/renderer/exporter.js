@@ -87,14 +87,34 @@ async function ensureAacEncoder() {
   aacReady = true;
 }
 
+/**
+ * Set once the GPU's video encoder has refused to start. The GPU can get into that state after
+ * many hours of exporting (seen on an AMD card after 10 songs in a batch): it still says it can
+ * encode, but every new encoder fails. From then on this session uses the software encoder.
+ */
+let hardwareEncoderFailed = false;
+
+/** Errors from a video encoder that would not start or stopped working. */
+function isEncoderFailure(err) {
+  const msg = String(err?.message || err);
+  return /encoder|encoding/i.test(msg) && !/cannot encode/i.test(msg);
+}
+
 async function pickCodecs(format, width, height, fps, bitrate) {
   if (FORMATS[format].audio.includes('aac')) await ensureAacEncoder();
   // Prefer a hardware encoder per codec (much faster); fall back to software when the GPU has
-  // none for that codec (e.g. most GPUs cannot encode VP9).
+  // none for that codec (e.g. most GPUs cannot encode VP9), or when it stopped working.
   let video = null;
-  let hardwareAcceleration = 'no-preference';
+  let hardwareAcceleration = hardwareEncoderFailed ? 'prefer-software' : 'no-preference';
   for (const codec of FORMATS[format].video) {
     const opts = { width, height, bitrate, frameRate: fps };
+    if (hardwareEncoderFailed) {
+      if (await canEncodeVideo(codec, { ...opts, hardwareAcceleration })) {
+        video = codec;
+        break;
+      }
+      continue;
+    }
     if (await canEncodeVideo(codec, { ...opts, hardwareAcceleration: 'prefer-hardware' })) {
       video = codec;
       hardwareAcceleration = 'prefer-hardware';
@@ -295,7 +315,21 @@ export function createBoxResolver(width, height, ss) {
  * @param {object} opts.settings  { res, fps, format, quality, aa }
  * @returns {Promise<{ path: string, filename: string, size: number, duration: number, elapsed: number }>}
  */
-export async function renderTrackToFile({ track, metadata, layers, crtScanlines, settings, job, onProgress = () => {} }) {
+export async function renderTrackToFile(args) {
+  const usedHardware = !hardwareEncoderFailed;
+  try {
+    return await renderOnce(args);
+  } catch (err) {
+    if (!usedHardware || err instanceof ExportCancelled || args.job.cancelled || !isEncoderFailure(err)) throw err;
+    // The GPU encoder failed: start this song again with the software encoder (slower)
+    console.warn('Hardware video encoder failed, switching to the software encoder:', err);
+    hardwareEncoderFailed = true;
+    setStatus('The graphics card\'s video encoder stopped working. Using the software encoder until the app restarts.', 'warn');
+    return await renderOnce(args);
+  }
+}
+
+async function renderOnce({ track, metadata, layers, crtScanlines, settings, job, onProgress = () => {} }) {
   const fileApi = window.studioAPI?.exportFile;
   if (!fileApi) throw new Error('Export needs the Electron app (media folder access).');
 
@@ -329,7 +363,8 @@ export async function renderTrackToFile({ track, metadata, layers, crtScanlines,
       fraction: 0,
       text: 'Preparing…',
       spec: `${width}×${height} • ${fps} fps • ${format.toUpperCase()} (${CODEC_LABELS[codecs.video]} + ${CODEC_LABELS[codecs.audio]})` +
-        ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ''} • ${formatTime(duration)}`
+        ` • ${(bitrate / 1e6).toFixed(1)} Mbit/s${ss > 1 ? ` • ${ss}× AA` : ''} • ${formatTime(duration)}` +
+        (codecs.hardwareAcceleration === 'prefer-software' ? ' • software encoder' : '')
     });
 
     const scene = {
